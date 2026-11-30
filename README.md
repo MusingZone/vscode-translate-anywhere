@@ -125,6 +125,7 @@ VS Code gives extensions no API to read selections or draw popups inside Chat, R
 
 - **Files changed:** `workbench.desktop.main.js` and `workbench.html`, the Agents window's `sessions.desktop.main.js` and `sessions.html` (where present), the webview `index.html`, and the matching `checksums` in `product.json`, so VS Code does not report a "corrupt installation".
 - **Reversible:** originals are backed up byte for byte, patches are applied atomically, and files changed by anyone else are never overwritten. **Disable & Restore** puts the originals back.
+- **Sidebar resilience:** while integration is enabled, this extension's self-contained sidebar uses VS Code's worker-free webview mode. Other webviews still depend on VS Code's service worker.
 - **Survives updates:** after a VS Code update the integration is reapplied automatically; one reload is enough.
 - **Administrator rights only when needed:** if you cannot write to the installation folder, each change asks once for confirmation (UAC, the macOS password dialog or polkit). No service or background elevated process is created.
 - **Uninstalling** restores the files at the next full restart. If enabling needed administrator confirmation, click **Disable & Restore** before uninstalling.
@@ -164,6 +165,7 @@ Start with the sidebar: the **Integration** status shows whether the integration
 | A paragraph shows both languages in "translation only" mode | The engine dropped the paragraph's format markers, so it is shown bilingually to keep its links. Try another model or service. |
 | Translation stopped after a VS Code update | The update replaced the integrated files. The extension reapplies them automatically; reload the window once. If it reports *Installation changed outside this extension*, close windows still running an older version of the extension and click **Enable / Repair**. |
 | VS Code reports a corrupt installation | Expected once after **Disable & Restore**: fully quit and restart VS Code. |
+| A webview fails with `Could not register service worker` / `InvalidStateError` | The integrated Translate Anywhere sidebar avoids this dependency, but other webviews (and the sidebar when integration is disabled) still depend on VS Code. Save your work and fully exit all VS Code windows, including the Agents window, then reopen. A window reload may not clear a lingering process. If the error persists, check for leftover VS Code processes; do not delete settings or extension storage. |
 | Enabling fails on macOS or Linux | That VS Code copy is read-only: on macOS, move it to */Applications*; for Snap or Flatpak, use the `.deb`, `.rpm` or `.tar.gz` build instead. |
 
 Still stuck? [Open an issue](https://github.com/MusingZone/vscode-translate-anywhere/issues) with your VS Code version and the relevant lines from **Show log**.

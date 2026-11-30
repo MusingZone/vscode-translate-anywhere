@@ -125,6 +125,7 @@ VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markd
 
 - **修改的文件**：`workbench.desktop.main.js` 和 `workbench.html`、Agents 窗口的 `sessions.desktop.main.js` 和 `sessions.html`（如有）、Webview 的 `index.html`，以及 `product.json` 中对应的 `checksums`，因此 VS Code 不会提示「安装已损坏」。
 - **可还原**：原始文件逐字节备份，修改以原子方式进行，绝不覆盖被他人改动过的文件。**禁用并恢复** 即可还原原始文件。
+- **侧边栏防故障**：启用界面集成后，本扩展自包含的侧边栏使用 VS Code 的无 Service Worker 模式；其他 Webview 仍依赖 VS Code 的 Service Worker。
 - **更新后自动恢复**：VS Code 更新后自动重新应用集成，重新加载一次窗口即可。
 - **仅在必要时请求管理员权限**：如果你对安装目录没有写权限，每次修改会请求一次确认（UAC、macOS 密码对话框或 polkit）。不会创建服务或常驻的提权进程。
 - **卸载**后，VS Code 下次完全重启时会还原原始文件。如果启用时需要管理员确认，请先点击 **禁用并恢复** 再卸载。
@@ -164,6 +165,7 @@ VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markd
 | 「仅译文」模式下个别段落显示原文加译文 | 翻译引擎丢失了该段的格式标记，为保住原文链接而改为对照显示。可换一个模型或服务再试。 |
 | VS Code 更新后翻译失效 | 更新替换了集成过的文件。扩展会自动重新应用，重新加载一次窗口即可。如果提示「Installation changed outside this extension」，关闭仍在运行旧版扩展的窗口，再点击 **启用 / 修复**。 |
 | VS Code 提示「安装已损坏」 | **禁用并恢复** 后会出现一次，属正常现象：完全退出并重启 VS Code 即可。 |
+| Webview 报 `Could not register service worker` / `InvalidStateError` | 启用集成后的 Translate Anywhere 侧边栏不再依赖该服务，但其他 Webview（以及未启用集成时的侧边栏）仍依赖 VS Code。保存工作，完全退出所有 VS Code 窗口（包括 Agents 窗口）再打开；仅重载窗口可能无法清除残留进程。若仍报错，先检查是否有残留 VS Code 进程；不要删除设置或扩展存储。 |
 | macOS 或 Linux 上无法启用 | 该 VS Code 副本是只读的：macOS 请移到「应用程序」文件夹；Snap 或 Flatpak 请改用 `.deb`、`.rpm` 或 `.tar.gz` 版本。 |
 
 仍未解决？请[提交 Issue](https://github.com/MusingZone/vscode-translate-anywhere/issues)，附上 VS Code 版本和 **查看日志** 中的相关内容。

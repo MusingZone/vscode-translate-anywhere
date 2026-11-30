@@ -275,7 +275,8 @@ test('without a chosen model, AI translates with a borrowed light model, says so
 test('activation does not wait for integration prompts, so the sidebar can load', async () => {
   const { pathsFor } = require('../src/patcher');
   const crypto = require('node:crypto');
-  const script = '\nconst getActiveFrame = () => {};\n';
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
   const hash = crypto.createHash('sha256').update(script).digest('base64');
   const files = {
     bundle: '/* Copyright (C) Microsoft Corporation */',

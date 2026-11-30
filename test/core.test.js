@@ -13,7 +13,8 @@ const { Vocabulary, mergeVocabulary } = require('../src/vocabulary');
 
 const vscodeChecksum = text => crypto.createHash('sha256').update(text).digest('base64').replace(/=+$/, '');
 const fixture = () => {
-  const script = "\nconst getActiveFrame = () => {};\n";
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
   const hash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
   const bundle = '/* Copyright (C) Microsoft Corporation */\nconsole.log("base");';
   const html = `<meta content="default-src 'none'; connect-src 'self' https: ws:;"><script src="./workbench.js" type="module"></script>`;
@@ -66,6 +67,42 @@ test('patches keep CSP checks and verify exact inline hash', () => {
   assert.ok(patched.product.startsWith('{\n\t"checksums"'), 'formatting preserved');
   assert.throws(() => patchSources({ ...fixture(), webview: '<html></html>' }, ui.toString(), {}), /Unsupported/);
   assert.throws(() => patchSources({ ...fixture(), html: '<html></html>' }, ui.toString(), {}), /CSP/);
+});
+
+test('only the self-contained Translate Anywhere webview uses VS Code worker-free mode', () => {
+  const originals = fixture();
+  const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
+  const patched = patchSources(originals, ui.toString(), config);
+  const script = /<script async type="module">([\s\S]*?)<\/script>/.exec(patched.webview)[1];
+  const prelude = script.slice(0, script.indexOf('const getActiveFrame'));
+  const disabledFor = query => new Function('location', `${prelude}; return disableServiceWorker;`)(
+    { toString: () => `https://example.test/?${query}` }
+  );
+  assert.equal(disabledFor('extensionId=MusingZone.vscode-translate-anywhere'), true);
+  assert.equal(disabledFor('extensionId=other.extension'), false);
+  assert.equal(disabledFor('extensionId=other.musingzone.vscode-translate-anywhere'), false);
+  assert.equal(disabledFor(''), false);
+  assert.equal(disabledFor('extensionId=other.extension&disableServiceWorker=true'), true);
+
+  const source = originals.webview.replace('const disableServiceWorker =', 'const unknownWorkerOption =');
+  assert.throws(() => patchSources({ ...originals, webview: source }, ui.toString(), config), /service-worker layout/);
+});
+
+test('sidebar remains self-contained when service workers are disabled', () => {
+  const Module = require('node:module');
+  const load = Module._load;
+  Module._load = (request, ...rest) => request === 'vscode' ? {} : load(request, ...rest);
+  try {
+    const { SettingsPanel, STRINGS } = require('../src/panel');
+    const panel = new SettingsPanel({}, {});
+    panel.refresh = () => {};
+    const view = { webview: { onDidReceiveMessage() {} }, onDidChangeVisibility() {}, onDidDispose() {} };
+    panel.resolveWebviewView(view);
+    assert.deepEqual(view.webview.options.localResourceRoots, []);
+    const html = panel.html(STRINGS.en);
+    assert.match(html, /default-src 'none'; img-src data:;/);
+    assert.doesNotMatch(html, /<(?:script|link|img|iframe|video|audio|source)\b[^>]*\b(?:src|href)\s*=/i);
+  } finally { Module._load = load; }
 });
 
 test('each patch loads under new URLs, because Reload Window reuses the in-memory module cache', () => {
@@ -201,6 +238,40 @@ test('patch is idempotent, reversible, update aware and rejects external edits',
       assert.equal(applyPatch(upper, state, ui.toString(), config).changed, false);
       assert.equal(restorePatch(lower, state), true);
     }
+  } finally {
+    fs.rmSync(temp, { recursive: true });
+  }
+});
+
+test('upgrading an existing webview patch enables worker-free mode and preserves restoration', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-worker-upgrade-'));
+  try {
+    const root = path.join(temp, 'app');
+    const state = path.join(temp, 'state');
+    const originals = fixture();
+    const files = pathsFor(root);
+    for (const [key, file] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, originals[key]);
+    }
+    const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
+    const { stateFile } = applyPatch(root, state, ui.toString(), config);
+    const records = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const current = fs.readFileSync(files.webview, 'utf8');
+    const legacy = current.replace(/\n\/\* IMMERSIVE_TRANSLATE_BEGIN \*\/\nif \(searchParams\.get\('extensionId'\)[\s\S]*?\/\* IMMERSIVE_TRANSLATE_END \*\/\n/, '');
+    assert.notEqual(legacy, current, 'worker-free block removed to model an older release');
+    const script = /<script async type="module">([\s\S]*?)<\/script>/.exec(legacy)[1];
+    const hash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
+    const oldWebview = legacy.replace(/'sha256-[A-Za-z0-9+/=]+'/, `'sha256-${hash}'`);
+    fs.writeFileSync(files.webview, oldWebview);
+    records.files.webview.patchedHash = crypto.createHash('sha256').update(oldWebview).digest('hex');
+    fs.writeFileSync(stateFile, JSON.stringify(records));
+
+    assert.equal(applyPatch(root, state, ui.toString(), config).changed, true);
+    assert.equal(fs.readFileSync(files.webview, 'utf8'), current);
+    assert.equal(applyPatch(root, state, ui.toString(), config).changed, false);
+    assert.equal(restorePatch(root, state), true);
+    for (const [key, file] of Object.entries(files)) assert.equal(fs.readFileSync(file, 'utf8'), originals[key], key);
   } finally {
     fs.rmSync(temp, { recursive: true });
   }

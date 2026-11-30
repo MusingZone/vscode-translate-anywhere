@@ -200,7 +200,14 @@ function patchSources(originals, runtime, config) {
   if (scripts.length !== 1 || !originals.webview.includes("const getActiveFrame =")) {
     throw new Error('Unsupported webview preload layout; installation left unchanged');
   }
-  const script = scripts[0][2] + '\n' + block + '\n';
+  const workerOption = /^[ \t]*const disableServiceWorker = searchParams\.has\('disableServiceWorker'\);$/gm;
+  if ([...scripts[0][2].matchAll(workerOption)].length !== 1) {
+    throw new Error('Unsupported webview service-worker layout; installation left unchanged');
+  }
+  // Our only webview is self-contained; VS Code's worker-free mode avoids an unnecessary failure point.
+  const workerFree = `${BEGIN}\nif (searchParams.get('extensionId')?.toLowerCase() === 'musingzone.vscode-translate-anywhere') {\n` +
+    `  searchParams.set('disableServiceWorker', 'true');\n}\n${END}`;
+  const script = scripts[0][2].replace(workerOption, match => `\n${workerFree}\n${match}`) + '\n' + block + '\n';
   // HTML parsers normalize CRLF before evaluating inline scripts and CSP hashes.
   const oldHash = crypto.createHash('sha256').update(scripts[0][2].replace(/\r\n?/g, '\n')).digest('base64');
   const newHash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');

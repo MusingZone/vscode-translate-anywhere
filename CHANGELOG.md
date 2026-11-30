@@ -2,7 +2,10 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.9.4] - Resilient settings sidebar
+
+### Fixed
+- **Avoid service-worker registration failures in the Translate Anywhere sidebar.** With UI integration enabled, the self-contained sidebar uses VS Code's worker-free webview mode, so it remains usable when the shared webview service worker cannot register. Other extensions' webviews are unchanged.
 
 ## [0.9.3] - Focused-pane full-page translation
 
