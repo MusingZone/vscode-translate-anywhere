@@ -19,15 +19,25 @@ try {
   }
   const patcher = require(path.join(extensionRoot, 'src', 'patcher.js'));
   let changed;
+  let browserUnsupported;
+  let mainChanged;
   if (mode === 'apply') {
     const token = fs.readFileSync(path.join(stateFolder, 'bridge-token'), 'utf8');
     const ui = require(path.join(extensionRoot, 'src', 'ui.js'));
-    changed = patcher.applyPatch(appRoot, stateFolder, ui.toString(),
-      patcher.patchConfig({ endpoint: 'http://127.0.0.1:17865', token, runtime: ui.toString() })).changed;
+    const { PORT } = require(path.join(extensionRoot, 'src', 'bridge.js'));
+    const result = patcher.applyPatch(appRoot, stateFolder, ui.toString(),
+      patcher.patchConfig({
+        endpoint: `http://127.0.0.1:${PORT}`, token, runtime: ui.toString()
+      }));
+    changed = result.changed;
+    mainChanged = result.mainChanged;
+    if (result.browserUnsupported) browserUnsupported = true;
   } else {
-    changed = patcher.restorePatch(appRoot, stateFolder);
+    const restored = patcher.restorePatch(appRoot, stateFolder, true);
+    changed = restored.changed;
+    mainChanged = restored.mainChanged;
   }
-  fs.writeFileSync(resultFile, JSON.stringify({ ok: true, changed }), 'utf8');
+  fs.writeFileSync(resultFile, JSON.stringify({ ok: true, changed, browserUnsupported, mainChanged }), 'utf8');
 } catch (error) {
   fs.writeFileSync(resultFile, JSON.stringify({ ok: false, error: error.message }), 'utf8');
   process.exitCode = 1;

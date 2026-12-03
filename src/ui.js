@@ -1,11 +1,44 @@
 /* This function is serialized into the workbench and webview preload. */
-function immersiveUI(config) {
+function immersiveUI(config, transport) {
   'use strict';
   if (window.__immersiveTranslateInstalled) return;
   window.__immersiveTranslateInstalled = true;
   const attached = new WeakSet();
   const cache = new Map();
-  let disabled = false;
+  let disabled = !!config.browser;
+  let retired = false;
+  const activeControllers = new Set();
+  const runtimeIsActive = () => !retired && (!config.browserOwner ||
+    document.documentElement?.dataset.imtRelayOwner === config.browserOwner);
+  const trackController = controller => {
+    activeControllers.add(controller);
+    controller.signal.addEventListener('abort', () => activeControllers.delete(controller), { once: true });
+    return controller;
+  };
+  const retireRuntime = () => {
+    if (retired) return;
+    retired = true;
+    disabled = true;
+    for (const controller of [...activeControllers]) controller.abort(new Error('Translate Anywhere browser relay was replaced'));
+    activeControllers.clear();
+  };
+  if (config.browserOwner) {
+    let ownerObserver;
+    const watchOwner = () => {
+      if (!document.documentElement) {
+        document.addEventListener('DOMContentLoaded', watchOwner, { once: true });
+        return;
+      }
+      ownerObserver = new MutationObserver(() => {
+        if (!runtimeIsActive()) {
+          retireRuntime();
+          ownerObserver.disconnect();
+        }
+      });
+      ownerObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-relay-owner'] });
+    };
+    watchOwner();
+  }
   const NESTED_CSS = 'p,ul,ol,pre,table,blockquote,div,dl,h1,h2,h3,h4,h5,h6,li,dt,dd,td,th,figure,details,summary,' +
     'figcaption,section,article,nav,aside,header,footer,form,fieldset,hr';
   // Controls whose label is translated on its own in extension webviews, when it is long enough to be prose.
@@ -15,7 +48,7 @@ function immersiveUI(config) {
     targetLanguage: 'zh-CN', uiLanguage: 'en', fullPageMode: 'translationOnly', autoAI: true, translationEngine: 'ai',
     surfaces: {}, shortcuts: { paragraph: 'Alt+Z', fullPage: 'Alt+W' }, tip: false
   };
-  let settings = DEFAULTS;
+  let settings = config.browser ? { ...DEFAULTS, uiLanguage: navigator.language || 'en' } : DEFAULTS;
   // Identifies this page (workbench or one webview) in the bridge's shared "last mouse press" record.
   const pageId = Math.random().toString(36).slice(2);
   let staleWarned = false;
@@ -24,6 +57,7 @@ function immersiveUI(config) {
   let tipUsedReported = false;
   const toasters = [];
   const statusListeners = [];
+  const bridgeFetch = transport || fetch;
   const STRINGS = {
     en: {
       dotTitle: 'Hover to translate', panelLabel: 'Translation', starAdd: 'Add to vocabulary',
@@ -43,7 +77,8 @@ function immersiveUI(config) {
       modeOnly: 'translation only', modeBilingual: 'bilingual',
       tipLead: 'Tip: ', tipParagraph: 'point at a paragraph and press {0} to translate it in place', tipPage: 'press {0} for the whole page',
       tipJoin: '; ', tipEnd: '.', tipTry: 'Translate this paragraph', tipDismiss: 'Got it',
-      stale: 'Translate Anywhere was updated. Run "Developer: Reload Window" to load the new version.'
+      stale: 'Translate Anywhere was updated. Run "Developer: Reload Window" to load the new version.',
+      browserUnavailable: 'Browser translation cannot connect. Reload this browser page; if it still fails, reload the VS Code window and run "Translate Anywhere: Show Status".'
     },
     zh: {
       dotTitle: '悬停查看翻译', panelLabel: '划词翻译', starAdd: '加入生词本', starRemove: '已收藏，点击移出生词本',
@@ -62,7 +97,8 @@ function immersiveUI(config) {
       modeOnly: '仅译文', modeBilingual: '双语对照',
       tipLead: '小提示：', tipParagraph: '鼠标指向段落按 {0}，译文直接显示在原处', tipPage: '按 {0} 翻译整页',
       tipJoin: '；', tipEnd: '。', tipTry: '翻译此段落', tipDismiss: '知道了',
-      stale: 'Translate Anywhere 已更新，请运行“Developer: Reload Window”重载窗口以使用新版本。'
+      stale: 'Translate Anywhere 已更新，请运行“Developer: Reload Window”重载窗口以使用新版本。',
+      browserUnavailable: '内嵌浏览器翻译无法连接。请先重载浏览器页面；如果仍然失败，再重载 VS Code 窗口并运行“Translate Anywhere: Show Status”。'
     },
     de: {
       dotTitle: 'Zum Übersetzen darauf zeigen', panelLabel: 'Übersetzung', starAdd: 'Zur Vokabelliste hinzufügen',
@@ -82,7 +118,8 @@ function immersiveUI(config) {
       modeOnly: 'nur Übersetzung', modeBilingual: 'zweisprachig',
       tipLead: 'Tipp: ', tipParagraph: 'auf einen Absatz zeigen und {0} drücken übersetzt ihn an Ort und Stelle', tipPage: '{0} übersetzt die ganze Seite',
       tipJoin: '; ', tipEnd: '.', tipTry: 'Diesen Absatz übersetzen', tipDismiss: 'Verstanden',
-      stale: 'Translate Anywhere wurde aktualisiert. Führen Sie "Developer: Reload Window" aus, um die neue Version zu laden.'
+      stale: 'Translate Anywhere wurde aktualisiert. Führen Sie "Developer: Reload Window" aus, um die neue Version zu laden.',
+      browserUnavailable: 'Die Browserübersetzung kann keine Verbindung herstellen. Laden Sie zuerst diese Browserseite neu. Falls das Problem bleibt, laden Sie das VS Code-Fenster neu und führen Sie "Translate Anywhere: Show Status" aus.'
     }
   };
   const uiStrings = () => {
@@ -166,7 +203,8 @@ function immersiveUI(config) {
     }
   }
   async function request(route, payload = {}) {
-    const response = await fetch(config.endpoint + route, {
+    if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
+    const response = await bridgeFetch(config.endpoint + route, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
       body: JSON.stringify(typeof payload === 'string' ? { text: payload } : payload),
@@ -177,12 +215,26 @@ function immersiveUI(config) {
     return data;
   }
   async function streamAI(text, signal, onDelta, mode = 'selection') {
-    const response = await fetch(config.endpoint + '/ai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-      body: JSON.stringify({ text, mode }),
-      signal
-    });
+    let response;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await bridgeFetch(config.endpoint + '/ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
+          body: JSON.stringify({ text, mode }),
+          signal
+        });
+      } catch (error) {
+        const temporary = error instanceof TypeError || /\bECONNREFUSED\b|\bFailed to fetch\b/i.test(String(error?.message));
+        if (attempt >= 19 || signal?.aborted || !temporary) throw error;
+        await new Promise(resolve => setTimeout(resolve, 150));
+        if (signal?.aborted) throw signal.reason;
+        continue;
+      }
+      if (response.status !== 503 || attempt >= 19) break;
+      await response.body?.cancel();
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
     if (!(response.headers.get('content-type') || '').includes('ndjson')) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -213,6 +265,7 @@ function immersiveUI(config) {
   // VS Code puts the owning extension ID on the webview preload URL, not in the content's HTML.
   const isOwnWebview = new URLSearchParams(location.search).get('extensionId')?.toLowerCase() === 'musingzone.vscode-translate-anywhere';
   function scopeFor(doc) {
+    if (config.browser && doc === document) return 'browser';
     if (doc.querySelector('#vscode-markdown-preview-data')) return 'markdownPreview';
     if (doc.querySelector('#release-notes-tokenization')) return 'releaseNotes';
     // Built-in extension details webviews (README / changelog) share this scroll button template.
@@ -242,7 +295,7 @@ function immersiveUI(config) {
   const surfaceOn = key => !disabled && settings.surfaces?.[key] !== false;
 
   function attach(doc, scope) {
-    if (!scope || attached.has(doc) || !doc.body) return;
+    if (!runtimeIsActive() || !scope || attached.has(doc) || !doc.body) return;
     attached.add(doc);
     // Timers and observers always come from this runtime's realm: extension README/changelog webviews are
     // sandboxed without allow-scripts, and callbacks scheduled on such a frame's window never run.
@@ -250,7 +303,7 @@ function immersiveUI(config) {
     const WB_CONTROLS = 'button:not(.button-link,.migration-link-button),.monaco-button:not(.button-link,.migration-link-button),' +
       '.action-label,[role="tab"],[role="menuitem"]';
     // Webviews of other extensions (editor panels, sidebar views, custom editors) have arbitrary markup.
-    const generic = scope === 'extensionPages' && doc !== document && !doc.querySelector('body > #scroll-to-top');
+    const generic = scope === 'browser' || scope === 'extensionPages' && doc !== document && !doc.querySelector('body > #scroll-to-top');
     const hasLoose = generic || scope === 'workbench';
     // Kept visible while a translation-only paragraph streams: child blocks translated on their own.
     const KEPT = generic ? `${NESTED_CSS},main,${CONTROLS}`
@@ -647,7 +700,7 @@ function immersiveUI(config) {
         if (revision === id) result.textContent = t('lookupFailed', error.message);
       }
     }
-    dot.addEventListener('pointerenter', () => { if (armed) show(); });
+    dot.addEventListener('pointerenter', event => { if ((!config.browser || event.isTrusted) && armed) show(); });
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
@@ -717,8 +770,8 @@ function immersiveUI(config) {
       setTimeout(select, 0);
     }, true);
     win.addEventListener('blur', () => { dragging = false; });
-    dot.addEventListener('focus', show);
-    dot.addEventListener('click', show);
+    if (!config.browser) dot.addEventListener('focus', show);
+    dot.addEventListener('click', event => { if (!config.browser || event.isTrusted) show(); });
     dot.addEventListener('pointerdown', event => event.preventDefault());
     panel.addEventListener('pointerdown', event => {
       pointerDownInPanel = true;
@@ -768,7 +821,7 @@ function immersiveUI(config) {
     }, true);
     win.addEventListener('resize', hide);
     close.addEventListener('click', hide);
-    ai.addEventListener('click', runAI);
+    ai.addEventListener('click', event => { if (!config.browser || event.isTrusted) runAI(); });
     async function runAI() {
       const id = revision;
       const text = selected;
@@ -778,7 +831,7 @@ function immersiveUI(config) {
       ai.disabled = true;
       result.textContent = engineText('Running');
       source.textContent = '';
-      const controller = aiController = new AbortController();
+      const controller = aiController = trackController(new AbortController());
       const timer = setTimeout(() => controller.abort(new Error(engineText('Timeout'))), 35000);
       let streamed = '';
       try {
@@ -796,6 +849,7 @@ function immersiveUI(config) {
         if (revision === id) result.textContent = t(settings.translationEngine === 'online' ? 'onlineFailed' : 'aiFailed', error.message);
       } finally {
         clearTimeout(timer);
+        activeControllers.delete(controller);
         if (aiController === controller) aiController = undefined;
         if (revision === id) {
           ai.disabled = false;
@@ -804,7 +858,8 @@ function immersiveUI(config) {
       }
     }
 
-    star.addEventListener('click', async () => {
+    star.addEventListener('click', async event => {
+      if (config.browser && !event.isTrusted) return;
       const text = selected;
       if (!text) return;
       const translation = haveTranslation ? result.textContent.slice(0, 1500) : '';
@@ -847,7 +902,8 @@ function immersiveUI(config) {
       placePanel();
       request('/tip', { action: 'shown' }).catch(() => {});
     }
-    tipTry.addEventListener('click', () => {
+    tipTry.addEventListener('click', event => {
+      if (config.browser && !event.isTrusted) return;
       const block = blockAt(selectedStart);
       hide();
       if (block && translatable(block)) enqueue(block, true);
@@ -929,7 +985,7 @@ function immersiveUI(config) {
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => { node.hidden = true; }, duration);
     }
-    if (scope === 'workbench') toasters.push(toast);
+    if (scope === 'workbench' || scope === 'browser') toasters.push(toast);
     const WORKBENCH_CHROME = '.monaco-toolbar,.monaco-action-bar,.chat-input-toolbars,.chat-secondary-toolbar,' +
       '.chat-attached-context,.chat-editing-session,.interactive-item-container>.header,.management-sidebar,.settings-toc-container';
     function inContent(element) {
@@ -1225,7 +1281,7 @@ function immersiveUI(config) {
       return out;
     }
     function enqueue(block, priority, only = false, owner = null) {
-      if (jobs.has(block) || !inContent(block)) return;
+      if (!runtimeIsActive() || jobs.has(block) || !inContent(block)) return;
       if (placed.has(block)) {
         if (ownText(block) === placed.get(block).out) return;
         // The page re-rendered this paragraph: translate its new content.
@@ -1247,13 +1303,13 @@ function immersiveUI(config) {
       block.dataset.imtSrc = s.plain;
       if (owner) owner.blocks.add(block);
       const paneRoot = owner?.root || regionOf(block)?.root || null;
-      const controller = new AbortController();
+      const controller = trackController(new AbortController());
       jobs.set(block, { controller, paneRoot, owner });
       queue[priority ? 'unshift' : 'push']({ block, span, text: s.rich ? s.markup : s.text, rich: s.rich, controller, only, paneRoot, owner });
       pump();
     }
     const isJobValid = ({ block, controller, owner }) => {
-      if (controller.signal.aborted || disabled || !block.isConnected) return false;
+      if (!runtimeIsActive() || controller.signal.aborted || disabled || !block.isConnected) return false;
       if (owner) return fullPanes.get(owner.root) === owner && owner.root.isConnected && owner.root.contains(block) && surfaceOn(owner.key);
       return !!regionOf(block);
     };
@@ -1262,6 +1318,7 @@ function immersiveUI(config) {
         const job = queue.shift();
         if (job.controller.signal.aborted) continue;
         if (!isJobValid(job)) {
+          if (!job.controller.signal.aborted) job.controller.abort(new Error('Translation runtime retired'));
           if (job.owner && !job.owner.root.isConnected) setFullMode(job.owner.root, job.owner.key, false, true);
           else {
             removeTranslation(job.block);
@@ -1320,6 +1377,7 @@ function immersiveUI(config) {
         showOriginal(block);
         span.textContent = t('paraFailed', error.message);
       } finally {
+        activeControllers.delete(controller);
         if (jobs.get(block)?.controller === controller) jobs.delete(block);
       }
     }
@@ -1604,7 +1662,7 @@ function immersiveUI(config) {
       return over && surfaceOn(over.key) ? over : null;
     }
     win.addEventListener('keydown', event => {
-      if (disabled || event.repeat) return;
+      if (!runtimeIsActive() || disabled || event.repeat || (config.browser && !event.isTrusted)) return;
       if (generic && doc.activeElement?.closest(EDITABLE)) return;
       if (pressed(event, settings.shortcuts.paragraph)) {
         // Toggle the paragraph under the mouse. Elsewhere, leave the key to VS Code (Alt+Z = Toggle Word Wrap).
@@ -1634,7 +1692,9 @@ function immersiveUI(config) {
   }
 
   function scan() {
+    if (!runtimeIsActive()) return;
     if (!attached.has(document)) attach(document, scopeFor(document));
+    if (config.browser) return;
     // The privileged webview preload can access its same-origin content frame,
     // including Release Notes whose content CSP does not permit extra scripts.
     const frame = document.getElementById('active-frame');
@@ -1642,15 +1702,39 @@ function immersiveUI(config) {
       attach(frame.contentDocument, scopeFor(frame.contentDocument));
     }
   }
-  function refreshStatus() {
-    return request('/status').then(data => {
+  let statusRequest = 0;
+  let statusesPending = 0;
+  let browserUnavailableWarned = false;
+  async function refreshStatus() {
+    if (!runtimeIsActive()) return;
+    const current = ++statusRequest;
+    statusesPending++;
+    try {
+      let data;
+      try {
+        data = await request('/status');
+      } catch (error) {
+        if (current !== statusRequest) return;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (current !== statusRequest) return;
+        data = await request('/status');
+      }
+      if (current !== statusRequest) return;
       applyStatus(data);
+      browserUnavailableWarned = false;
       for (const listener of statusListeners) listener();
-    }).catch(error => {
+    } catch (error) {
+      if (current !== statusRequest) return;
       disabled = true;
       for (const listener of statusListeners) listener();
       console.error('[Translate Anywhere] Extension bridge unavailable:', error.message);
-    });
+      if (config.browser && !browserUnavailableWarned) {
+        browserUnavailableWarned = true;
+        for (const notify of toasters) notify(t('browserUnavailable'), 10000);
+      }
+    } finally {
+      statusesPending--;
+    }
   }
   function start() {
     scan();
@@ -1659,7 +1743,7 @@ function immersiveUI(config) {
     setInterval(scan, 1500);
     refreshStatus();
     // Settings changes (language, shortcuts, surfaces) apply within seconds, and immediately on focus.
-    setInterval(refreshStatus, 10000);
+    setInterval(() => { if (!statusesPending) refreshStatus(); }, 10000);
     window.addEventListener('focus', refreshStatus);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });

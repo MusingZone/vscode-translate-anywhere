@@ -11,11 +11,11 @@ You should receive a response within 7 days.
 - **Installation changes.** The extension changes VS Code's own UI files only after explicit consent (`translateAnywhere.integration.enabled`). Originals are backed up and restored atomically, and the extension refuses to overwrite files changed by anyone else.
 - **Elevation.** For system-wide installations, a single maintenance operation runs elevated through the platform's own prompt (UAC on Windows, the administrator password dialog on macOS, polkit `pkexec` on Linux). No service, scheduled task or persistent elevated process is created.
 - **Local bridge.**
-  - Listens on `127.0.0.1:17865` only.
-  - Every request needs a random 256-bit token generated per installation and stored in the extension's global storage.
-  - Requests are accepted only from VS Code's own origins (`vscode-file://vscode-app` and `vscode-webview://`).
-  - Input size is limited.
-- **Known limitation.** The token is embedded in the patched UI files. In system-wide installations those files are readable by other local users of the same machine, who could then call the bridge to run dictionary lookups or AI translations through your VS Code session while it is open. Use a per-user VS Code installation on shared machines.
+  - The shared workbench/webview bridge listens on `127.0.0.1:17865` only. Every request needs a random 256-bit token generated per installation and stored in the extension's global storage, and requests are accepted only from VS Code's own origins (`vscode-file://vscode-app` and `vscode-webview://`).
+  - Integrated BrowserView pages use a renderer-side relay and VS Code's existing BrowserView/CDP service. The translation runtime executes in a unique isolated world with a random capability. The main page receives neither Electron IPC, the bridge token nor that capability; the relay also verifies the CDP execution context, allow-listed route and 8192-byte request limit. Electron `mainImpl.js` and `preload-browserView.js` are never modified by the new integration.
+  - The BrowserView relay exposes only translation routes (`/status`, `/lookup`, `/ai`, `/vocab`, `/pointer`, `/tip`), not bridge handover or permission-management routes. AI streams and cancellation terminate in the owning extension host. Window focus is not a correctness requirement.
+  - No proposed VS Code extension API is enabled or bypassed. Browser support fails closed when the renderer's BrowserView service layout is unrecognized.
+- **Known limitation.** The token is embedded in patched workbench UI files. In system-wide installations those files are readable by other local users of the same machine, who could then call the authenticated bridge while your VS Code session is open. Use a per-user VS Code installation on shared machines.
 - **AI providers and API keys.**
   - API keys are stored only in VS Code's Secret Storage (the OS keychain). They are never written to settings or logs, and they are sent only to the configured provider's base URL.
   - Selected text is sent to that provider. Changing `translateAnywhere.ai.baseUrl` redirects both the text and the key, so only use endpoints you trust.

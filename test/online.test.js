@@ -255,6 +255,7 @@ test('bridge handover is authenticated, validated, and only offered to the callb
     assert.equal((await send({ version: '9.0.0' }, { 'X-Immersive-Token': 'wrong' })).status, 401);
     assert.equal((await send({ version: '9.0.0' }, { Origin: 'https://example.com' })).status, 403);
     assert.equal((await send({ version: 'latest' })).status, 400);
+    assert.equal((await send({ version: '0.7.1', focus: 'yes' })).status, 400);
     assert.deepEqual(asked, []);
     assert.deepEqual(await (await send({ version: '0.6.5' })).json(), { handover: false });
     assert.deepEqual(await (await send({ version: '0.7.1' })).json(), { handover: true });

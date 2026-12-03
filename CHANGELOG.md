@@ -2,6 +2,30 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.10.0] - Integrated browser, stable relay and cross-window translation
+
+### Added
+- **Integrated-browser translation for local HTML and web pages.** Selection lookup, the paragraph shortcut (**Alt+Z**) and full-page translation (**Alt+W**) work inside VS Code's built-in BrowserView, including local files, navigations and page frames. The browser uses the same UI, dictionaries, vocabulary, online permission rules and AI engine as other supported surfaces.
+- **Stable cross-window bridge ownership.** Translation no longer depends on which VS Code window is focused. One authenticated bridge owner serves the open windows, hands over only for a newer extension version, survives transient renderer reconnects, and continues in-flight or queued AI work while focus moves elsewhere.
+
+### Changed
+- **Renderer-only BrowserView transport.** The trusted workbench renderer uses VS Code's existing BrowserView/CDP service and installs the translation runtime in a unique isolated world. Page JavaScript receives neither Electron IPC, the bridge token nor the relay capability. The new architecture never modifies `mainImpl.js` or `preload-browserView.js`; upgrades restore any legacy patches in those files.
+- **Hardened relay boundary.** Browser requests require the random isolated-world capability and a matching CDP execution context, use an exact six-route allow-list, cap requests at 8192 bytes, stream AI output and propagate cancellation. Unsupported BrowserView service layouts fail closed without affecting the rest of the integration.
+- **Clearer recovery guidance.** Browser connection failures ask users to reload the affected page first, then the VS Code window if needed. No normal update or BrowserView repair restarts or modifies VS Code's Electron main process.
+- Updated the English and Chinese READMEs, consent text, security policy and contributor guide to describe the renderer-only architecture and its recovery model.
+
+### Fixed
+- **AI translation across multiple windows.** The stable bridge owner continues serving while unfocused instead of returning a focus-handover error or waiting for another window to acquire the port. A configured model remains fixed to the owner's settings and never silently falls back.
+- **Browser lifecycle stability.** Target discovery, navigations, frame loads, isolated-context teardown, repeated health checks, reconnects and aborts are handled without leaving duplicate popups or stranded streams.
+- **Patch compatibility and rollback.** The patcher restores legacy main-process and preload modifications, validates the renderer's BrowserView service anchor once, preserves pristine hashes, and rejects externally changed files before writing.
+
+### Verification
+- `npm test`: 82/82 tests.
+- `python tools/ui-dom-test.py`: selection, dictionary, AI, paragraph/full-page, strict CSP, iframe, bridge timeout/recovery, stable cross-window bridge and transient reconnect coverage.
+- The renderer relay is tested against a real loopback bridge, including route/capability rejection, execution-context validation, AI streaming and cancellation.
+- Real VS Code integration includes direct patch/restore, elevated maintenance, startup/relaunch and checksum verification, with assertions that `mainImpl.js` and `preload-browserView.js` remain byte-for-byte pristine.
+- The Windows x64 0.10.0 lite trial passed physical one-click enable/automatic reload on VS Code 1.147, with `mainImpl.js` remaining pristine; it is now approved for release.
+
 ## [0.9.4] - Resilient settings sidebar
 
 ### Fixed

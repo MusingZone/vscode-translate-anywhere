@@ -19,9 +19,9 @@ async function activate(options = {}) {
   const h = {
     values: new Map(Object.entries(options.values || { 'translation.engine': 'online', 'online.provider': 'google', 'online.sourceLanguage': 'auto' })),
     stored: new Map([['welcomeShown', true]]),
-    commands: new Map(), configListeners: [], errors: [], warnings: [], infos: [], closed: 0,
+    commands: new Map(), configListeners: [], focusListeners: [], errors: [], warnings: [], infos: [], closed: 0,
     allow: false, info: options.info, calls: 0, aiCalls: 0, bridge: undefined, panelApi: undefined, bridgeFetches: [],
-    models: options.models,
+    models: options.models, executedCommands: [],
     nextResponse: async url => new URL(url).hostname === 'translate.googleapis.com'
       ? new Response(JSON.stringify([[['translated', 'source']]]))
       : new Response(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'translated' } }))
@@ -44,9 +44,10 @@ async function activate(options = {}) {
   const vscode = {
     env: { language: 'en', appRoot: folder },
     window: {
-      state: { focused: true },
+      state: { focused: options.focused !== false },
       createOutputChannel: () => ({ ...disposable(), appendLine() {}, show() {} }),
-      registerWebviewViewProvider: disposable, onDidChangeActiveTextEditor: disposable, onDidChangeWindowState: disposable,
+      registerWebviewViewProvider: disposable, onDidChangeActiveTextEditor: disposable,
+      onDidChangeWindowState: callback => { h.focusListeners.push(callback); return disposable(); },
       showWarningMessage: async (message, _options, ...items) => { h.warnings.push(message); return h.allow ? items[0] : undefined; },
       showInformationMessage: async (message, ...items) => { h.infos.push(message); return h.info ? h.info(items) : undefined; },
       showErrorMessage: async message => h.errors.push(message)
@@ -61,7 +62,10 @@ async function activate(options = {}) {
     },
     commands: {
       registerCommand: (id, handler) => { h.commands.set(id, handler); return disposable(); },
-      executeCommand: async id => h.commands.get(id)?.()
+      executeCommand: async id => {
+        h.executedCommands.push(id);
+        return h.commands.get(id)?.();
+      }
     },
     lm: {
       onDidChangeChatModels: disposable,
@@ -86,7 +90,10 @@ async function activate(options = {}) {
       constructor(_context, api) { h.panelApi = api; }
       refresh() {}
     } },
-    './bridge': { PORT: 0, compareVersions: realBridge.compareVersions, createBridge: bridgeOptions => createBridge(bridgeOptions, h) },
+    './bridge': {
+      PORT: 0, compareVersions: realBridge.compareVersions,
+      createBridge: bridgeOptions => createBridge(bridgeOptions, h)
+    },
     './dictionary': { Dictionary: { load: async () => ({ lookup: text => ({ found: true, translation: text }) }) } },
     './online': { ...online, OnlineTranslator: class extends online.OnlineTranslator {
       constructor() { super({ fetchImpl: async (url, init) => { h.calls++; return h.nextResponse(url, init); } }); }
@@ -109,6 +116,10 @@ async function activate(options = {}) {
       affectsConfiguration: section => section === 'translateAnywhere' || section === `translateAnywhere.${key}` ||
         `translateAnywhere.${key}`.startsWith(`${section}.`)
     });
+  };
+  h.focus = focused => {
+    vscode.window.state.focused = focused;
+    for (const listener of h.focusListeners) listener({ focused });
   };
   h.dispose = () => {
     for (const item of h.context.subscriptions.reverse()) item?.dispose();
@@ -240,6 +251,16 @@ test('declining the no-model suggestion keeps AI mode and sends nothing online',
   } finally { h.dispose(); }
 });
 
+test('a configured model missing from this extension host is reported without using another model', async () => {
+  const other = { id: 'other', vendor: 'customendpoint', name: 'Other', family: 'other' };
+  const h = await activate({ values: { 'translation.engine': 'ai', 'ai.modelId': 'gemma4-31b' }, models: [other] });
+  try {
+    await assert.rejects(h.bridge.translate('Hello world.'), /gemma4-31b.*not available to this extension in this VS Code window/);
+    assert.equal(h.values.get('ai.modelId'), 'gemma4-31b');
+    assert.equal(h.calls, 0);
+  } finally { h.dispose(); }
+});
+
 const inUse = () => Object.assign(new Error('in use'), { code: 'EADDRINUSE' });
 
 test('without a chosen model, AI translates with a borrowed light model, says so and never saves it', async () => {
@@ -305,7 +326,42 @@ test('activation does not wait for integration prompts, so the sidebar can load'
     assert.ok(fs.readFileSync(pathsFor(appRoot).bundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN'));
   } finally { h.dispose(); }
 });
-const statusReply = ownerVersion => new Response(JSON.stringify({ service: 'immersive-translate-vscode', version: ownerVersion }));
+
+test('explicit enable reloads automatically after applying a renderer patch', async () => {
+  const { pathsFor } = require('../src/patcher');
+  const crypto = require('node:crypto');
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
+  const hash = crypto.createHash('sha256').update(script).digest('base64');
+  const files = {
+    bundle: '/* Copyright (C) Microsoft Corporation */',
+    html: `<meta content="default-src 'none'; connect-src 'self';">`,
+    loader: '',
+    webview: `<meta content="script-src 'sha256-${hash}' 'self'; frame-src 'self';"><script async type="module">${script}</script>`,
+    product: '{}'
+  };
+  const h = await activate({
+    values: { 'integration.enabled': false, 'integration.autoRepair': false },
+    setup: folder => {
+      for (const [key, file] of Object.entries(pathsFor(folder))) {
+        if (files[key] === undefined) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, files[key]);
+      }
+    }
+  });
+  try {
+    h.allow = true;
+    await h.commands.get('translateAnywhere.enable')();
+    assert.equal(h.values.get('integration.enabled'), true);
+    assert.deepEqual(h.executedCommands, ['workbench.action.reloadWindow']);
+    assert.equal(h.infos.length, 0, 'explicit Enable should not require a second user action');
+  } finally { h.dispose(); }
+});
+
+const statusReply = (ownerVersion, extra = {}) => new Response(JSON.stringify({
+  service: 'immersive-translate-vscode', version: ownerVersion, ...extra
+}));
 
 test('a newer window takes over the bridge from an owner that supports handover', async () => {
   let attempts = 0;
@@ -344,14 +400,24 @@ test('an owner too old for handover is reported instead of silently translating 
   } finally { h.dispose(); }
 });
 
-test('the same or an older version reuses the owner without asking for the port', async () => {
+test('a same-version legacy owner yields once to the non-focus-based bridge', async () => {
+  let attempts = 0;
   const h = await activate({
-    createBridge: async () => { throw inUse(); },
-    bridgeFetch: async () => statusReply(require('../package.json').version)
+    values: { 'integration.enabled': true, 'integration.autoRepair': false },
+    createBridge: async (options, h) => {
+      if (attempts++ === 0) throw inUse();
+      h.bridge = options;
+      return { close() {} };
+    },
+    bridgeFetch: async url => new URL(url).pathname === '/status'
+      ? statusReply(require('../package.json').version, { focusHandover: true })
+      : new Response(JSON.stringify({ handover: true }))
   });
   try {
-    assert.deepEqual(h.bridgeFetches, ['/status']);
-    assert.equal((await h.panelApi.state()).staleBridge, '');
+    for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.ok(h.bridge);
+    assert.equal(h.warnings.length, 0);
   } finally { h.dispose(); }
 });
 
@@ -359,6 +425,7 @@ test('the owner releases the port only to a newer version', async () => {
   const h = await activate();
   try {
     assert.equal(h.bridge.onHandover('0.0.1'), false);
+    assert.equal(h.bridge.onHandover('0.0.1', true), false);
     assert.equal(h.bridge.onHandover(require('../package.json').version), false);
     await flush();
     assert.equal(h.closed, 0);
@@ -367,4 +434,89 @@ test('the owner releases the port only to a newer version', async () => {
     assert.equal(h.closed, 1);
     assert.equal(h.bridge.onHandover('99.0.1'), false, 'a window that no longer owns the port cannot hand it over');
   } finally { h.dispose(); }
+});
+
+test('one stable bridge translates from background windows without focus handover', async () => {
+  const net = require('node:net');
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const token = 'isolated-test-token';
+  const createBridge = async (options, h) => {
+    const bridge = await realBridge.createBridge({ ...options, token, port });
+    h.bridge = options;
+    return bridge;
+  };
+  const bridgeFetch = (url, init) => fetch(`http://127.0.0.1:${port}${new URL(url).pathname}`, {
+    ...init, headers: { ...init.headers, 'X-Immersive-Token': token }
+  });
+  const calls = [];
+  const fakeModel = (vendor, id) => ({
+    id, vendor, name: id, family: id,
+    async sendRequest() {
+      calls.push(`${vendor}/${id}`);
+      return { text: (async function* () { yield 'translated'; })() };
+    }
+  });
+  const models = [
+    fakeModel('copilot', 'sample-copilot-model'),
+    fakeModel('customendpoint', 'provider-a-model'),
+    fakeModel('customendpoint', 'provider-b-model')
+  ];
+  const values = { 'integration.enabled': true, 'translation.engine': 'ai', 'ai.modelId': models[0].id };
+  const setup = folder => {
+    fs.mkdirSync(path.join(folder, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'state', 'bridge-token'), token);
+  };
+  const owner = await activate({
+    values, models, focused: false, createBridge, bridgeFetch, setup
+  });
+  const peer = await activate({
+    values, models: [], createBridge, bridgeFetch, setup
+  });
+  const post = (text = 'Hello world.') => fetch(`http://127.0.0.1:${port}/ai`, {
+    method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  Object.assign(owner.vscode, {
+    CancellationTokenSource: class { constructor() { this.token = { isCancellationRequested: false }; } cancel() { this.token.isCancellationRequested = true; } dispose() {} },
+    LanguageModelChatMessage: { User: content => ({ content }) },
+    LanguageModelError: class extends Error {}
+  });
+  try {
+    await flush();
+    assert.ok(owner.bridge);
+    assert.equal(peer.bridge, undefined, 'the same-generation peer reuses the stable owner');
+    for (const model of models) {
+      owner.values.set('ai.modelId', model.id);
+      const response = await post();
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /translated/);
+    }
+    assert.deepEqual(calls, models.map(model => `${model.vendor}/${model.id}`));
+
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    models[0].sendRequest = async () => ({ text: (async function* () { yield 'first'; await pending; yield 'last'; })() });
+    owner.values.set('ai.modelId', models[0].id);
+    const streaming = await post('A separate in-flight request.');
+    const reader = streaming.body.getReader();
+    const first = await reader.read();
+    assert.match(new TextDecoder().decode(first.value), /first/);
+    peer.focus(true);
+    owner.focus(false);
+    release();
+    let rest = '';
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      rest += new TextDecoder().decode(chunk.value);
+    }
+    assert.match(rest, /last/, 'an in-flight stream survives focus moving to another window');
+    models[0].sendRequest = async () => ({ text: (async function* () { yield 'background'; })() });
+    const background = await post('A queued background paragraph.');
+    assert.equal(background.status, 200);
+    assert.match(await background.text(), /background/, 'queued work completes while the owner window is unfocused');
+  } finally { peer.dispose(); owner.dispose(); }
 });

@@ -9,8 +9,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { auditRepository } = require('./privacy-audit');
 
 const root = path.resolve(__dirname, '..');
+auditRepository(root, { includeDist: false });
 const args = process.argv.slice(2);
 const extra = args.includes('--') ? args.slice(args.indexOf('--') + 1) : [];
 const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
@@ -53,3 +55,4 @@ try {
 } finally {
   fs.rmSync(path.dirname(offlineIgnore), { recursive: true, force: true });
 }
+auditRepository(root);

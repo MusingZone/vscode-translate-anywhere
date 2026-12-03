@@ -516,6 +516,224 @@ STRICT_WEBVIEW = """<!DOCTYPE html><html><head>
 </head><body><section><div id="summary">Pick a feature that suits your workspace.</div></section></body></html>"""
 
 
+def integrated_browser_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    parent = """<html><body><p id="one">A local HTML page explains translation features.</p>
+    <p id="two">Another paragraph contains English reading material.</p>
+    <iframe src="http://child.imt.test/frame"></iframe></body></html>"""
+    child = '<html><body><p id="child">The nested document has its own English paragraph.</p></body></html>'
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        headers={"Content-Security-Policy": "default-src 'none'; frame-src http://child.imt.test; style-src 'none'"},
+        body=child if "child.imt.test" in route.request.url else parent
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      window.testCalls.push(route);
+      if (route === '/ai' && window.testHandover > 0) {
+        window.testHandover--;
+        return new Response(JSON.stringify({error:'temporarily unavailable'}),{status:503,headers:{'content-type':'application/json'}});
+      }
+      const data = route === '/status' ? {enabled:true,settings:{targetLanguage:'zh-CN',translationEngine:'ai',
+        autoAI:true,surfaces:{browser:window.testBrowserOn !== false},shortcuts:{paragraph:'Alt+Z',fullPage:'Alt+W'}}}
+        : route === '/lookup' ? {found:true,translation:'LOOKUP RESULT',source:'test'}
+        : route === '/ai' ? {translation:'TRANSLATED',source:'test'} : {};
+      return new Response(JSON.stringify(data),{status:200,headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"window.testCalls=[];({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});")
+    page.goto(ORIGIN + "/browser-parent")
+    page.locator(".imt-dot").wait_for(state="attached")
+    assert page.locator(".imt-dot").evaluate("el => getComputedStyle(el).position") == "fixed"
+    frame = page.frame_locator("iframe")
+    frame.locator(".imt-dot").wait_for(state="attached")
+    page.wait_for_timeout(300)
+    select_text(page, "one", 2, 7)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.evaluate("document.querySelector('.imt-dot').dispatchEvent(new MouseEvent('click',{bubbles:true}))")
+    assert page.evaluate("document.querySelector('.imt-panel').hidden")
+    page.locator(".imt-dot").hover()
+    page.locator(".imt-panel p").get_by_text("LOOKUP RESULT").wait_for()
+    page.keyboard.press("Escape")
+    page.evaluate("window.testHandover=1")
+    before_handover = page.evaluate("window.testCalls.filter(x => x === '/ai').length")
+    page.locator("#two").hover()
+    page.keyboard.press("Alt+z")
+    page.locator("#two > .imt-trans:not(.imt-loading)").wait_for()
+    assert page.evaluate("window.testCalls.filter(x => x === '/ai').length") == before_handover + 2
+    page.locator("#two").hover()
+    page.keyboard.press("Alt+z")
+    assert page.locator("#two .imt-trans").count() == 0
+    before = page.evaluate("window.testCalls.filter(x => x === '/ai').length")
+    page.evaluate("window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyZ',altKey:true,bubbles:true}))")
+    assert page.evaluate("window.testCalls.filter(x => x === '/ai').length") == before
+    page.locator("#one").click()
+    page.keyboard.press("Alt+w")
+    page.locator("#one[data-imt-placed]").wait_for()
+    assert page.locator("#one").inner_text() == "TRANSLATED"
+    assert frame.locator("#child[data-imt-placed],#child .imt-trans").count() == 0
+    page.keyboard.press("Alt+w")
+    assert page.locator("#one").inner_text() == "A local HTML page explains translation features."
+    frame.locator("#child").click()
+    frame.locator("#child").hover()
+    page.keyboard.press("Alt+z")
+    frame.locator("#child > .imt-trans:not(.imt-loading)").wait_for()
+    page.evaluate("window.testBrowserOn=false; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(100)
+    page.locator("#one").click()
+    page.locator("#one").hover()
+    page.keyboard.press("Alt+z")
+    assert page.locator("#one .imt-trans,#one[data-imt-placed]").count() == 0
+    page.close()
+    return "local HTML, strict CSP, selection, shortcuts, and cross-origin frames"
+
+
+def browser_bridge_recovery_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600}, locale="zh-CN")
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body='<html><body><p id="one">A local HTML page explains translation features.</p></body></html>'
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') {
+        if (window.testStatus === 'pending') return new Promise((_resolve, reject) => { window.rejectOldStatus = reject; });
+        if (window.testStatus === 'failed') throw new Error('bridge unavailable');
+        return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'zh-CN',translationEngine:'offline',
+          surfaces:{browser:true}}}),{status:200,headers:{'content-type':'application/json'}});
+      }
+      return new Response(JSON.stringify({found:true,translation:'LOOKUP RESULT',source:'test'}),
+        {status:200,headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"window.testStatus='pending';({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});")
+    page.goto(ORIGIN + "/browser-recovery")
+    page.locator(".imt-dot").wait_for(state="attached")
+    select_text(page, "one", 0, 7)
+    page.wait_for_timeout(100)
+    assert page.locator(".imt-dot").is_hidden(), "browser UI activated before bridge status"
+    page.evaluate("window.testStatus='ready'; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(100)
+    page.evaluate("window.rejectOldStatus(new Error('late failure'))")
+    page.wait_for_timeout(100)
+    select_text(page, "one", 2, 8)
+    page.locator(".imt-dot").wait_for(state="visible")
+    assert page.locator(".imt-toast").count() == 0, "stale failure replaced a successful status"
+    page.evaluate("window.testStatus='failed'; window.dispatchEvent(new Event('focus'))")
+    page.locator(".imt-toast").filter(has_text="内嵌浏览器翻译无法连接").wait_for()
+    assert page.locator(".imt-dot").is_hidden()
+    page.evaluate("window.testStatus='ready'; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(100)
+    select_text(page, "one", 3, 9)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.close()
+    return "bridge unavailable, actionable warning, stale response and recovery"
+
+
+def browser_bridge_timeout_warning_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600}, locale="zh-CN")
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p>Harmless browser test text.</p></body></html>"
+    ))
+    adapter = """async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      throw new Error('bridge timed out');
+    }"""
+    page.add_init_script(f"""
+      const originalInterval = window.setInterval;
+      window.setInterval = (callback, delay, ...args) =>
+        originalInterval(callback, delay === 10000 ? 30 : delay, ...args);
+      ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});
+    """)
+    page.goto(ORIGIN + "/browser-timeout")
+    page.locator(".imt-toast").filter(has_text="内嵌浏览器翻译无法连接").wait_for(timeout=4000)
+    page.close()
+    return "a slow failed status is not starved by periodic refreshes"
+
+
+def browser_relay_replacement_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='paragraph'>A harmless paragraph waits for translation.</p></body></html>"
+    ))
+    page.goto(ORIGIN + "/browser-owner")
+    page.evaluate("""
+      window.aiCalls=0;
+      window.aiAborts=0;
+      document.documentElement.dataset.imtRelayOwner='old-owner';
+    """)
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({
+        enabled:true,settings:{targetLanguage:'zh-CN',translationEngine:'ai',surfaces:{browser:true}}
+      }),{headers:{'content-type':'application/json'}});
+      if (route === '/ai') {
+        window.aiCalls++;
+        return new Promise((_resolve,reject) => {
+          if (opts.signal?.aborted) { window.aiAborts++; reject(opts.signal.reason); return; }
+          opts.signal?.addEventListener('abort', () => {
+            window.aiAborts++;
+            reject(opts.signal.reason);
+          }, {once:true});
+        });
+      }
+      return new Response('{}',{headers:{'content-type':'application/json'}});
+    }"""
+    page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True, 'browserOwner': 'old-owner'})},{adapter});")
+    page.locator(".imt-dot").wait_for(state="attached")
+    page.wait_for_timeout(100)
+    page.locator("#paragraph").hover()
+    page.keyboard.press("Alt+z")
+    page.wait_for_function("window.aiCalls === 1")
+    page.evaluate("document.documentElement.dataset.imtRelayOwner='new-owner'")
+    page.wait_for_function("window.aiAborts === 1")
+    page.keyboard.press("Alt+w")
+    page.wait_for_timeout(50)
+    assert page.evaluate("window.aiCalls") == 1, "retired isolated-world runtime handled a new shortcut"
+    page.close()
+    return "relay replacement retires in-flight work and no longer intercepts browser input"
+
+
+def background_page_session_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    paragraphs = "".join(f'<p>Test paragraph number {i} contains English text.</p>' for i in range(8))
+    page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body=f"<html><body>{paragraphs}</body></html>"))
+    adapter = """async (url, opts) => {
+      if (new URL(url).pathname === '/status') {
+        window.statusCalls++;
+        return new Response(JSON.stringify({
+          enabled:true,
+          settings:{targetLanguage:'zh-CN',translationEngine:'ai',surfaces:{browser:true}}
+        }),{headers:{'content-type':'application/json'}});
+      }
+      if (new URL(url).pathname === '/ai') {
+        window.requests.push(JSON.parse(opts.body));
+        if (window.failNext) { window.failNext=false; window.refused=true; throw new Error('connect ECONNREFUSED'); }
+        await window.gate;
+        return new Response(JSON.stringify({translation:'TRANSLATED',source:'test'}),{headers:{'content-type':'application/json'}});
+      }
+      return new Response('{}',{headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""window.testFocused=true; window.statusCalls=0; window.requests=[];
+      window.gate=new Promise(resolve => window.releaseTranslations=resolve);
+      document.hasFocus=()=>window.testFocused;
+      ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/background-session")
+    page.locator(".imt-dot").wait_for(state="attached")
+    page.wait_for_timeout(200)
+    page.wait_for_timeout(100)
+    page.locator("p").first.click()
+    page.keyboard.press("Alt+w")
+    page.wait_for_function("window.requests.length >= 3")
+    page.evaluate("window.testFocused=false; window.failNext=true; window.dispatchEvent(new Event('focus')); window.releaseTranslations()")
+    page.wait_for_function("window.requests.length === 9")
+    assert page.evaluate("window.refused"), "handover connection refusal was not exercised"
+    assert page.evaluate("window.requests.every(request => !Object.hasOwn(request, 'session'))"), page.evaluate("window.requests")
+    page.locator("p[data-imt-placed]").last.wait_for()
+    page.close()
+    return "queued full-page work uses a stable bridge across focus changes and reconnects after a transient refusal"
+
+
 def extension_webview_test(browser, handle, ui, status):
     content = {"html": EXTENSION_WEBVIEW}
 
@@ -2625,6 +2843,11 @@ def main():
         results["settings"] = settings_test(browser, handle, ui, status)
         results["webviews"] = webview_test(browser, handle, ui)
         results["extension_webviews"] = extension_webview_test(browser, handle, ui, status)
+        results["integrated_browser"] = integrated_browser_test(browser, ui)
+        results["browser_bridge_recovery"] = browser_bridge_recovery_test(browser, ui)
+        results["browser_bridge_timeout_warning"] = browser_bridge_timeout_warning_test(browser, ui)
+        results["browser_relay_replacement"] = browser_relay_replacement_test(browser, ui)
+        results["background_page_session"] = background_page_session_test(browser, ui)
         results["release_notes"] = release_notes_test(browser, handle, ui, status)
         results["customization_and_surfaces"] = customization_and_surfaces_test(browser, handle, ui, status)
         results["focused_pane_isolation"] = focused_pane_isolation_test(browser, handle, ui, status)

@@ -3,6 +3,8 @@ const http = require('node:http');
 const { timingSafeEqual } = require('node:crypto');
 const { ONLINE_PROVIDERS } = require('./online');
 
+const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/online/revoke', '/handover']);
+
 // Overridable only so integration tests can run next to an everyday VS Code window.
 const PORT = Number(process.env.TRANSLATE_ANYWHERE_PORT) || 17865;
 function allowedOrigin(origin) {
@@ -10,10 +12,11 @@ function allowedOrigin(origin) {
     /^vscode-webview:\/\/[a-z0-9-]+$/i.test(origin || '');
 }
 
-function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), onTip = () => {}, onRevokeOnline, onHandover, onError, port = PORT }) {
+function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), onTip = () => {},
+  onRevokeOnline, onHandover, onError = () => {}, port = PORT }) {
   // Last mouse press in any VS Code page (workbench or webview), so a popup open in one page closes on a click in another.
   let lastPointer = { time: 0, source: '' };
-  const server = http.createServer(async (req, res) => {
+  const handleRequest = async (req, res) => {
     const origin = req.headers.origin;
     const cors = () => allowedOrigin(origin) ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
     const reply = (status, data) => {
@@ -38,14 +41,18 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
     }
     const supplied = Buffer.from(String(req.headers['x-immersive-token'] || ''));
     const expected = Buffer.from(token);
-    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    if (!expected.length || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
       return reply(401, { error: 'Invalid bridge token' });
     }
-    if (req.method !== 'POST' || !['/lookup', '/ai', '/status', '/vocab', '/pointer', '/tip', '/online/revoke', '/handover'].includes(req.url)) {
+    if (req.method !== 'POST' || !BRIDGE_ROUTES.has(req.url)) {
       return reply(404, { error: 'Unknown route' });
     }
-    if (req.url === '/status') return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled() });
-    if (!isEnabled() && req.url !== '/online/revoke' && req.url !== '/handover') return reply(409, { error: 'Translation integration is disabled' });
+    if (req.url === '/status') {
+      return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled() });
+    }
+    if (!isEnabled() && req.url !== '/online/revoke' && req.url !== '/handover') {
+      return reply(409, { error: 'Translation integration is disabled' });
+    }
     let size = 0;
     const chunks = [];
     try {
@@ -67,10 +74,11 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         await onRevokeOnline(body.provider);
         return reply(200, { revoked: true });
       }
-      // A window running a newer extension version asks the owner to release the port, so translations are not
-      // served by code that predates the settings the user is changing.
       if (req.url === '/handover') {
-        if (typeof body.version !== 'string' || !/^\d+\.\d+\.\d+/.test(body.version)) return reply(400, { error: 'Invalid version' });
+        if (typeof body.version !== 'string' || !/^\d+\.\d+\.\d+/.test(body.version)) {
+          return reply(400, { error: 'Invalid version' });
+        }
+        if (body.focus !== undefined && typeof body.focus !== 'boolean') return reply(400, { error: 'Invalid focus flag' });
         const accepted = onHandover ? !!onHandover(body.version) : false;
         return reply(200, { handover: accepted });
       }
@@ -80,7 +88,6 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         }
         return reply(200, lastPointer);
       }
-      // Onboarding hint in the popup: shown / dismissed / tried / used (a paragraph or page shortcut was pressed).
       if (req.url === '/tip') {
         if (!['shown', 'dismissed', 'tried', 'used'].includes(body.action)) return reply(400, { error: 'Unknown tip action' });
         onTip(body.action);
@@ -98,7 +105,6 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         return reply(200, { saved: body.action === 'has' ? vocabulary.has(entry.text) : vocabulary.toggle(entry) });
       }
       const mode = ['paragraph', 'markup'].includes(body.mode) ? body.mode : 'selection';
-      // AI responses stream as NDJSON ({delta} lines, then {done,...} or {error}) once the model starts producing text.
       const abort = new AbortController();
       res.on('close', () => { if (!res.writableFinished) abort.abort(); });
       let streaming = false;
@@ -124,7 +130,8 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
       onError(error);
       reply(500, { error: error instanceof Error ? error.message : String(error) });
     }
-  });
+  };
+  const server = http.createServer(handleRequest);
   server.requestTimeout = 65000;
   server.headersTimeout = 10000;
   return new Promise((resolve, reject) => {
@@ -136,11 +143,12 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
     });
   });
 }
-// Compares the numeric major.minor.patch part of two extension versions.
+
 function compareVersions(a, b) {
   const parse = value => String(value || '').split('.').slice(0, 3).map(part => Number.parseInt(part, 10) || 0);
   const [x, y] = [parse(a), parse(b)];
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1;
   return 0;
 }
+
 module.exports = { PORT, allowedOrigin, compareVersions, createBridge };

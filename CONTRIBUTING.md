@@ -38,7 +38,8 @@ Then run **Developer: Reload Window**.
 | `src/extension.js` | Activation, settings, commands, AI calls, dictionary loading, sidebar state. |
 | `src/ui.js` | The script injected into VS Code's workbench and webviews: red dot, popup, Alt+Z / Alt+W, string tables. |
 | `src/panel.js` | The settings sidebar webview. |
-| `src/bridge.js` | Local HTTP bridge between the injected UI and the extension (127.0.0.1, token and origin checks). |
+| `src/bridge.js` | Authenticated workbench/webview loopback bridge with version-only ownership handover. |
+| `src/browser-relay.js` | Renderer-only BrowserView/CDP relay using a capability-isolated page world. |
 | `src/patcher.js`, `src/elevation.js` | Applying, verifying and restoring the VS Code UI integration. |
 | `src/providers.js` | AI provider presets, prompts and streaming clients. |
 | `src/online.js` | Token-free translation clients, UTF-8 segmentation, bounded queue and memory-only cache. |
@@ -111,7 +112,7 @@ Data derived from HanDeDict must stay under CC BY-SA 3.0 and keep `data/HanDeDic
 - Documentation is written in English; the Chinese README mirrors the English one.
 - Keep the README an overview for users: what it does, the sidebar, the engines, how the integration works, privacy and troubleshooting. Put secondary detail in collapsed `<details>` blocks, and do not add tables of settings or commands; VS Code lists them on the extension's **Features** tab.
 - Files use LF line endings (enforced by `.gitattributes`).
-- Do not commit secrets, API keys, personal paths or generated `dist/` packages.
+- Do not commit secrets, API keys, personal paths, machine-specific provider/model names or generated `dist/` packages. Run `npm run privacy:audit` before submitting release documentation or screenshots.
 - By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE.txt). Contributions to the German dictionary data are licensed under CC BY-SA 3.0.
 
 ## Releasing (maintainers)

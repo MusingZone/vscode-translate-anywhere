@@ -10,24 +10,284 @@ const { createBridge, allowedOrigin } = require('../src/bridge');
 const { patchSources, applyPatch, restorePatch, pathsFor, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('../src/patcher');
 const ui = require('../src/ui');
 const { Vocabulary, mergeVocabulary } = require('../src/vocabulary');
+const { installBrowserRelay } = require('../src/browser-relay');
 
 const vscodeChecksum = text => crypto.createHash('sha256').update(text).digest('base64').replace(/=+$/, '');
 const fixture = () => {
   const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
     "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
   const hash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
-  const bundle = '/* Copyright (C) Microsoft Corporation */\nconsole.log("base");';
+  const service = 'class BrowserService{constructor(){super();this.editorService=t;this.cdpService=i;this.browserViewService=n;}}';
+  const bundle = `/* Copyright (C) Microsoft Corporation */\n${service}\nconsole.log("base");`;
   const html = `<meta content="default-src 'none'; connect-src 'self' https: ws:;"><script src="./workbench.js" type="module"></script>`;
   const loader = 'let e=new URL("vs/workbench/workbench.desktop.main.js",l).href;await import(e);';
-  const sessionsBundle = '/* Copyright (C) Microsoft Corporation */\nconsole.log("agents");async _isPure(){let s=this.productService.checksums||{};}';
+  const sessionsBundle = `/* Copyright (C) Microsoft Corporation */\n${service}\nconsole.log("agents");async _isPure(){let s=this.productService.checksums||{};}`;
   const sessionsHtml = `<meta content="default-src 'none'; connect-src 'self' https: ws:;"><script src="./sessions.js" type="module"></script>`;
   const sessionsLoader = 'let t=new URL("vs/sessions/sessions.desktop.main.js",s).href;await import(t);';
   return {
     bundle, html, loader, sessionsBundle, sessionsHtml, sessionsLoader,
+    browserMain: 'function install(e,i){e.ipc.on("vscode:browserView:keydown",i)}',
+    browserPreload: 'const {contextBridge,ipcRenderer}=require("electron");contextBridge.exposeInIsolatedWorld(999,"probe",{});',
     webview: `<meta content="script-src 'sha256-${hash}' 'self'; frame-src 'self';"><script async type="module">${script}</script>`,
     product: `{\n\t"checksums": {\n\t\t"vs/workbench/workbench.desktop.main.js": "${vscodeChecksum(bundle)}",\n\t\t"vs/code/electron-browser/workbench/workbench.html": "${vscodeChecksum(html)}",\n\t\t"vs/code/electron-browser/workbench/workbench.js": "${vscodeChecksum(loader)}",\n\t\t"vs/sessions/sessions.desktop.main.js": "${vscodeChecksum(sessionsBundle)}",\n\t\t"vs/sessions/electron-browser/sessions.html": "${vscodeChecksum(sessionsHtml)}",\n\t\t"vs/sessions/electron-browser/sessions.js": "${vscodeChecksum(sessionsLoader)}",\n\t\t"vs/other.js": "keep"\n\t}\n}\n`
   };
+
 };
+
+test('integrated browser patch stays out of Electron main and the BrowserView preload', () => {
+  const config = { endpoint: 'http://127.0.0.1:17865', token: 'browser-secret', uiHash: 'test' };
+  const originals = fixture();
+  const patched = patchSources(originals, ui.toString(), config);
+  assert.equal(patched.browserMain, originals.browserMain);
+  assert.equal(patched.browserPreload, originals.browserPreload);
+  assert.match(patched.bundle, /__imtBrowserServices=/);
+  assert.match(patched.bundle, /installBrowserRelay/);
+  assert.ok(patched.bundle.includes(config.token), 'the trusted workbench owns the token');
+  assert.ok(!patched.browserMain.includes(config.token));
+  assert.ok(!patched.browserPreload.includes(config.token));
+  const unknown = patchSources({
+    ...originals, bundle: originals.bundle.replace('this.cdpService=i;this.browserViewService=n;', 'unknown layout')
+  }, ui.toString(), config);
+  assert.doesNotMatch(unknown.bundle, /__imtBrowserServices=/);
+  assert.equal(unknown.browserMain, originals.browserMain);
+  assert.equal(unknown.browserPreload, originals.browserPreload);
+  assert.match(unknown.bundle, /IMMERSIVE_TRANSLATE_BEGIN/);
+});
+
+test('unsupported browser layouts leave other integrations usable and report the limitation', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-browser-layout-'));
+  try {
+    const root = path.join(temp, 'app');
+    const state = path.join(temp, 'state');
+    const originals = fixture();
+    originals.bundle = originals.bundle.replace('this.cdpService=i;this.browserViewService=n;', 'unknown layout');
+    const files = pathsFor(root);
+    const mainTime = new Date('2020-01-02T03:04:05.000Z');
+    for (const [key, file] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, originals[key]);
+    }
+    fs.utimesSync(files.browserMain, mainTime, mainTime);
+    const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
+    const first = applyPatch(root, state, ui.toString(), config);
+    assert.equal(first.browserUnsupported, true);
+    assert.equal(fs.readFileSync(files.browserMain, 'utf8'), originals.browserMain);
+    assert.equal(fs.statSync(files.browserMain).mtimeMs, mainTime.getTime());
+    assert.equal(fs.readFileSync(files.browserPreload, 'utf8'), originals.browserPreload);
+    assert.match(fs.readFileSync(files.bundle, 'utf8'), /IMMERSIVE_TRANSLATE_BEGIN/);
+    const second = applyPatch(root, state, ui.toString(), config);
+    assert.equal(second.changed, false);
+    assert.equal(second.browserUnsupported, true);
+    assert.equal(restorePatch(root, state), true);
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('applying the renderer relay restores legacy main-process and preload patches', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-main-migration-'));
+  try {
+    const root = path.join(temp, 'app');
+    const state = path.join(temp, 'state');
+    const originals = fixture();
+    const files = pathsFor(root);
+    for (const [key, file] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, originals[key]);
+    }
+    const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
+    const first = applyPatch(root, state, ui.toString(), config);
+    const legacyState = JSON.parse(fs.readFileSync(first.stateFile, 'utf8'));
+    const legacyMain = originals.browserMain +
+      '\n/* IMMERSIVE_TRANSLATE_BEGIN */\nglobalThis.__imtAttachBrowserMain?.(ipc);\n/* IMMERSIVE_TRANSLATE_END */\n';
+    const legacyPreload = originals.browserPreload +
+      '\n/* IMMERSIVE_TRANSLATE_BEGIN */\ninstallBrowserPreload();\n/* IMMERSIVE_TRANSLATE_END */\n';
+    fs.writeFileSync(files.browserMain, legacyMain);
+    fs.writeFileSync(files.browserPreload, legacyPreload);
+    legacyState.files.browserMain.patchedHash = crypto.createHash('sha256').update(legacyMain).digest('hex');
+    legacyState.files.browserPreload.patchedHash = crypto.createHash('sha256').update(legacyPreload).digest('hex');
+    fs.writeFileSync(first.stateFile, JSON.stringify(legacyState));
+    const migrated = applyPatch(root, state, ui.toString(), config);
+    assert.equal(migrated.mainChanged, true);
+    assert.equal(fs.readFileSync(files.browserMain, 'utf8'), originals.browserMain);
+    assert.equal(fs.readFileSync(files.browserPreload, 'utf8'), originals.browserPreload);
+    assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('__imtInstallBrowserRelay'));
+    const disableState = JSON.parse(fs.readFileSync(migrated.stateFile, 'utf8'));
+    fs.writeFileSync(files.browserMain, legacyMain);
+    disableState.files.browserMain.patchedHash = crypto.createHash('sha256').update(legacyMain).digest('hex');
+    fs.writeFileSync(migrated.stateFile, JSON.stringify(disableState));
+    assert.deepEqual(restorePatch(root, state, true), { changed: true, mainChanged: true });
+    assert.equal(fs.readFileSync(files.browserMain, 'utf8'), originals.browserMain);
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('renderer-only BrowserView relay streams AI, validates capabilities and cancels', async () => {
+  const token = 'relay-secret';
+  let cancelled = false;
+  const server = await createBridge({
+    token, port: 0, isEnabled: () => true,
+    getStatus: () => ({ version: 'test', settings: { translationEngine: 'ai' } }),
+    dictionary: { lookup: async text => ({ found: true, translation: `译:${text}`, source: 'test dictionary' }) },
+    translate: (text, onDelta, signal) => {
+      if (text === 'slow') {
+        onDelta('first');
+        return new Promise((resolve, reject) => {
+          const abort = () => {
+            cancelled = true;
+            reject(signal.reason || new Error('cancelled'));
+          };
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        });
+      }
+      onDelta('hello');
+      return Promise.resolve({ translation: '你好', source: 'test model' });
+    },
+    onError: () => {}
+  });
+  class FakeCdp {
+    constructor() {
+      this.messageListeners = new Set();
+      this.destroyListeners = new Set();
+      this.replies = [];
+      this.bindingName = '';
+      this.pageSource = '';
+      this.attachedSessions = new Set();
+    }
+    onCDPMessage() {
+      return listener => {
+        this.messageListeners.add(listener);
+        return { dispose: () => this.messageListeners.delete(listener) };
+      };
+    }
+    onDidDestroy() {
+      return listener => {
+        this.destroyListeners.add(listener);
+        return { dispose: () => this.destroyListeners.delete(listener) };
+      };
+    }
+    emit(message) {
+      for (const listener of this.messageListeners) listener(message);
+    }
+    sendCDPMessage(_groupId, message) {
+      queueMicrotask(() => {
+        let result = {};
+        if (message.method === 'Target.getTargets') {
+          result = { targetInfos: [{ targetId: 'target', type: 'page' }] };
+        } else if (message.method === 'Target.attachToTarget') {
+          const sessionId = message.params.targetId === 'target-2' ? 'page-session-2' : 'page-session';
+          this.attachedSessions.add(sessionId);
+          result = { sessionId };
+        } else if (message.method === 'Page.getFrameTree') {
+          result = { frameTree: { frame: { id: 'frame' } } };
+        } else if (message.method === 'Page.createIsolatedWorld') {
+          result = { executionContextId: 17 };
+        } else if (message.method === 'Runtime.addBinding') {
+          this.bindingName = message.params.name;
+        } else if (message.method === 'Runtime.evaluate') {
+          const expression = message.params.expression;
+          if (expression.startsWith('({owner:')) {
+            result = { result: { value: { owner: '', ready: false } } };
+          } else if (expression.startsWith('globalThis[')) {
+            const open = expression.indexOf('](');
+            const close = expression.lastIndexOf(')');
+            this.replies.push(JSON.parse(expression.slice(open + 2, close)));
+          } else {
+            this.pageSource = expression;
+          }
+        }
+        this.emit({ id: message.id, sessionId: message.sessionId, result });
+      });
+      return Promise.resolve();
+    }
+    async createSessionGroup() { return 'group'; }
+    async destroySessionGroup() {}
+  }
+  const cdp = new FakeCdp();
+  const listeners = new Set();
+  const browserInput = { id: 'browser', resolve: async () => ({ network: undefined }) };
+  const browsers = {
+    getKnownBrowserViews: () => new Map([['browser', browserInput]]),
+    onDidChangeBrowserViews: listener => {
+      listeners.add(listener);
+      return { dispose: () => listeners.delete(listener) };
+    }
+  };
+  const root = {
+    __imtBrowserServices: { cdp, browsers },
+    AbortController, AbortSignal, ReadableStream, Response, TextDecoder, TextEncoder, Uint8Array, URL,
+    console, crypto: crypto.webcrypto,
+    fetch: (url, init) => fetch(url, {
+      ...init, headers: { ...init.headers, Origin: 'vscode-file://vscode-app' }
+    }),
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    btoa: text => Buffer.from(text, 'binary').toString('base64')
+  };
+  const waitFor = async (predicate, message) => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.fail(message);
+  };
+  const request = (id, pathname, body) => cdp.emit({
+    method: 'Runtime.bindingCalled',
+    sessionId: 'page-session',
+    params: {
+      name: cdp.bindingName, executionContextId: 17,
+      payload: JSON.stringify({ capability, type: 'request', id, url: endpoint + pathname, body })
+    }
+  });
+  let endpoint;
+  let capability;
+  const pageRuntime = function testRuntime() {};
+  try {
+    endpoint = `http://127.0.0.1:${server.address().port}`;
+    installBrowserRelay(root, { endpoint, token, uiHash: 'relay' }, pageRuntime);
+    await waitFor(() => cdp.pageSource && cdp.bindingName, 'relay did not attach to the BrowserView');
+    assert.ok(!cdp.pageSource.includes(token), 'page isolated world source must not contain the bridge token');
+    capability = /const capability = "([^"]+)"/.exec(cdp.pageSource)?.[1];
+    assert.match(capability || '', /^[0-9a-f]{32}$/);
+    request('bad-route', '/handover', '{"version":"0.10.0"}');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(cdp.replies.length, 0);
+    request('lookup', '/lookup', '{"text":"fox"}');
+    await waitFor(() => cdp.replies.some(reply => reply.id === 'lookup' && reply.type === 'complete'),
+      'dictionary response did not complete');
+    const lookup = cdp.replies.find(reply => reply.id === 'lookup' && reply.type === 'complete');
+    assert.deepEqual(JSON.parse(Buffer.from(lookup.body, 'base64')), {
+      found: true, translation: '译:fox', source: 'test dictionary'
+    });
+    request('ai', '/ai', '{"text":"hello"}');
+    await waitFor(() => cdp.replies.some(reply => reply.id === 'ai' && reply.type === 'end'),
+      'AI stream did not finish');
+    assert.equal(cdp.replies.some(reply => reply.id === 'ai' && reply.type === 'start'), true);
+    assert.equal(cdp.replies.some(reply => reply.id === 'ai' && reply.type === 'chunk'), true);
+    cdp.emit({ method: 'Target.targetCreated', params: { targetInfo: { targetId: 'target-2', type: 'iframe' } } });
+    await waitFor(() => cdp.attachedSessions.has('page-session-2'), 'second BrowserView target did not attach');
+    request('slow', '/ai', '{"text":"slow"}');
+    await waitFor(() => cdp.replies.some(reply => reply.id === 'slow' && reply.type === 'chunk'),
+      'slow AI stream did not start');
+    cdp.emit({
+      method: 'Runtime.executionContextDestroyed', sessionId: 'page-session-2',
+      params: { executionContextId: 17 }
+    });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(cancelled, false, 'teardown in another CDP target cancelled the active request');
+    cdp.emit({
+      method: 'Runtime.bindingCalled', sessionId: 'page-session',
+      params: {
+        name: cdp.bindingName, executionContextId: 17,
+        payload: JSON.stringify({ capability, type: 'abort', id: 'slow' })
+      }
+    });
+    for (let attempt = 0; !cancelled && attempt < 100; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(cancelled, true);
+  } finally {
+    root.__imtDisposeBrowserRelay?.();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 
 test('offline dictionary covers common words, Chinese definitions and misses', () => {
   const dictionary = new Dictionary(path.join(__dirname, '..', 'data', 'dictionary.json.gz'));
@@ -879,8 +1139,8 @@ const { execFileSync } = require('node:child_process');
 const { elevationPlan, codeExecutableFor, readOnlyInstallReason } = require('../src/elevation');
 
 test('elevation plans are built per platform and quote paths safely', () => {
-  const base = { appRoot: "/opt/VS Code's/resources/app", stateFolder: '/home/u/state', extensionRoot: '/home/u/ext',
-    codeExecutable: '/opt/VS Code\'s/code', mode: 'apply', resultFile: '/home/u/state/elevation-1.json', owner: '1000:1000' };
+  const base = { appRoot: "/opt/VS Code's/resources/app", stateFolder: '/tmp/state', extensionRoot: '/tmp/ext',
+    codeExecutable: '/opt/VS Code\'s/code', mode: 'apply', resultFile: '/tmp/state/elevation-1.json', owner: '1000:1000' };
   const win = elevationPlan({ ...base, platform: 'win32' });
   assert.equal(win.file, 'powershell.exe');
   assert.match(Buffer.from(win.args[2], 'base64').toString('utf16le'), /Start-Process -FilePath powershell\.exe -Verb RunAs/);
@@ -888,7 +1148,7 @@ test('elevation plans are built per platform and quote paths safely', () => {
   assert.equal(mac.file, 'osascript');
   assert.match(mac.args[1], /^do shell script ".*" with administrator privileges with prompt "Say \\"hi\\""$/s);
   assert.ok(mac.shell.startsWith("ELECTRON_RUN_AS_NODE=1 '/opt/VS Code'\\''s/code' "));
-  assert.ok(mac.shell.endsWith(" 'apply' '/home/u/state/elevation-1.json' '1000:1000'"));
+  assert.ok(mac.shell.endsWith(" 'apply' '/tmp/state/elevation-1.json' '1000:1000'"));
   const linux = elevationPlan({ ...base, platform: 'linux' });
   assert.deepEqual(linux.args.slice(0, 3), ['/usr/bin/env', 'ELECTRON_RUN_AS_NODE=1', base.codeExecutable]);
   assert.equal(linux.file, 'pkexec');
@@ -944,10 +1204,10 @@ test('the elevated maintenance step patches and restores (unprivileged run of th
       fs.unlinkSync(resultFile);
       return result;
     };
-    assert.deepEqual(run('apply'), { ok: true, changed: true });
+    assert.deepEqual(run('apply'), { ok: true, changed: true, mainChanged: false });
     assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN'));
     assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('"token":"tok"'));
-    assert.deepEqual(run('restore'), { ok: true, changed: true });
+    assert.deepEqual(run('restore'), { ok: true, changed: true, mainChanged: false });
     for (const [key, file] of Object.entries(files)) assert.equal(fs.readFileSync(file, 'utf8'), originals[key]);
   } finally {
     fs.rmSync(temp, { recursive: true });
@@ -972,7 +1232,7 @@ test('model preference ranks lightweight models, skips hidden ones and never pic
   assert.equal(models.pickPreferred(list).id, 'gpt-6-luna');
   assert.equal(models.pickPreferred(list.slice(0, 2)), undefined);
 
-  const hidden = models.parseHiddenModels({ visibility: JSON.stringify({ hiddenModels: ['copilot/gpt-6-luna', 'customendpoint/Gateway/gpt-5.6-luna'] }) });
+  const hidden = models.parseHiddenModels({ visibility: JSON.stringify({ hiddenModels: ['copilot/gpt-6-luna', 'customendpoint/ProviderA/gpt-5.6-luna'] }) });
   const visible = list.filter(m => !models.isHidden(m, hidden));
   assert.ok(!visible.some(m => m.id === 'gpt-6-luna'));
   assert.ok(visible.some(m => m.id === 'gpt-5.6-luna'), 'a hidden model of another vendor does not hide this one');
@@ -1015,9 +1275,9 @@ test('SDK Chat visibility maps to callable Copilot and BYOK models, including li
     { identifier: 'copilot/gpt-6-luna', metadata: { vendor: 'copilot', id: 'gpt-6-luna' } },
     { identifier: 'copilot/native-only', metadata: { vendor: 'copilot', id: 'native-only' } },
     { identifier: 'copilot/helper', metadata: { vendor: 'copilot', id: 'helper', isUserSelectable: false } },
-    { identifier: 'customendpoint/Gateway/translation-flash', metadata: { vendor: 'customendpoint', id: 'translation-flash' } },
-    { identifier: 'customendpoint/Gateway/hidden-flash', metadata: { vendor: 'customendpoint', id: 'hidden-flash' } },
-    { identifier: 'customendpoint/Other/translation-flash', metadata: { vendor: 'customendpoint', id: 'translation-flash' } }
+    { identifier: 'customendpoint/ProviderA/translation-flash', metadata: { vendor: 'customendpoint', id: 'translation-flash' } },
+    { identifier: 'customendpoint/ProviderA/hidden-flash', metadata: { vendor: 'customendpoint', id: 'hidden-flash' } },
+    { identifier: 'customendpoint/ProviderB/translation-flash', metadata: { vendor: 'customendpoint', id: 'translation-flash' } }
   ];
   const proxy = (id, byokModelIdentifier) => ({
     identifier: `agent-host-copilotcli:${id}`,
@@ -1026,13 +1286,13 @@ test('SDK Chat visibility maps to callable Copilot and BYOK models, including li
     }
   });
   cached.push(proxy('auto'), proxy('gemini-4-argon'), proxy('gpt-6-luna'), proxy('helper'),
-    proxy('customendpoint/Gateway/translation-flash', 'customendpoint/Gateway/translation-flash'),
-    proxy('customendpoint/Gateway/hidden-flash', 'customendpoint/Gateway/hidden-flash'));
+    proxy('customendpoint/ProviderA/translation-flash', 'customendpoint/ProviderA/translation-flash'),
+    proxy('customendpoint/ProviderA/hidden-flash', 'customendpoint/ProviderA/hidden-flash'));
   const stored = {
     cached: JSON.stringify(cached),
     currentModel: 'agent-host-copilotcli:auto',
     visibility: JSON.stringify({ hiddenModels: [
-      'agent-host-copilotcli:gemini-4-argon', 'copilot/gpt-6-luna', 'customendpoint/Gateway/hidden-flash'
+      'agent-host-copilotcli:gemini-4-argon', 'copilot/gpt-6-luna', 'customendpoint/ProviderA/hidden-flash'
     ] })
   };
   const hidden = models.parseHiddenModels(stored);
@@ -1040,9 +1300,9 @@ test('SDK Chat visibility maps to callable Copilot and BYOK models, including li
   assert.ok(!models.isHidden({ vendor: 'copilot', id: 'gpt-6-luna' }, hidden), 'SDK-visible luna must not inherit native Chat visibility');
   assert.ok(models.isHidden({ vendor: 'copilot', id: 'native-only' }, hidden), 'models outside the current Chat catalog are excluded');
   assert.ok(models.isHidden({ vendor: 'copilot', id: 'helper' }, hidden), 'SDK visibility cannot restore internal helpers');
-  assert.ok(hidden.has('customendpoint/Gateway/hidden-flash'), 'BYOK retains its provider visibility');
-  assert.ok(!hidden.has('customendpoint/Gateway/translation-flash'), 'BYOK maps to the original callable provider');
-  assert.ok(!hidden.has('customendpoint/Other/translation-flash'), 'another provider group keeps its own visibility');
+  assert.ok(hidden.has('customendpoint/ProviderA/hidden-flash'), 'BYOK retains its provider visibility');
+  assert.ok(!hidden.has('customendpoint/ProviderA/translation-flash'), 'BYOK maps to the original callable provider');
+  assert.ok(!hidden.has('customendpoint/ProviderB/translation-flash'), 'another provider group keeps its own visibility');
   assert.ok(!models.isHidden({ vendor: 'customendpoint', id: 'translation-flash' }, hidden));
   assert.ok(models.isHidden({ vendor: 'agent-host-copilotcli', id: 'gpt-6-luna' }, hidden), 'session-only proxies remain excluded');
 

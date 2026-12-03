@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: npm run privacy:audit -- --source-only
       - run: npm test
       - run: npm install --no-package-lock --prefix test/integration
       # Downloads the current VS Code Stable and patches/restores it for real (including a sudo run on macOS/Linux).
@@ -34,6 +35,7 @@ jobs:
         with:
           node-version: 22
       - run: node tools/package.js --lite-only
+      - run: npm run privacy:audit
       - uses: actions/upload-artifact@v4
         with:
           name: vsix

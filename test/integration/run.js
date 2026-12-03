@@ -74,6 +74,8 @@ async function main() {
   const config = { endpoint: 'http://127.0.0.1:17865', token: 'integration', version: 'test' };
   assert.equal(applyPatch(appRoot, state, ui.toString(), config).changed, true);
   assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('__imtFreshChecksums'), 'integrity-check hook not applied');
+  assert.equal(sha(files.browserMain), pristine.browserMain, 'main process must remain pristine');
+  assert.equal(sha(files.browserPreload), pristine.browserPreload, 'BrowserView preload must remain pristine');
   assertChecksums(appRoot);
   assert.equal(restorePatch(appRoot, state), true);
   assertPristine();
@@ -83,19 +85,19 @@ async function main() {
   const elevated = path.join(temp, 'elevated');
   fs.mkdirSync(elevated);
   fs.writeFileSync(path.join(elevated, 'bridge-token'), 'integration');
-  assert.deepEqual(maintenance(appRoot, executable, elevated, 'apply'), { ok: true, changed: true });
+  assert.deepEqual(maintenance(appRoot, executable, elevated, 'apply'), { ok: true, changed: true, mainChanged: false });
   assertChecksums(appRoot);
-  assert.deepEqual(maintenance(appRoot, executable, elevated, 'restore'), { ok: true, changed: true });
+  assert.deepEqual(maintenance(appRoot, executable, elevated, 'restore'), { ok: true, changed: true, mainChanged: false });
   assertPristine();
   if (process.platform !== 'win32') {
     const rootState = path.join(temp, 'root-state');
     fs.mkdirSync(rootState);
     fs.writeFileSync(path.join(rootState, 'bridge-token'), 'integration');
-    assert.deepEqual(maintenance(appRoot, executable, rootState, 'apply', { sudo: true }), { ok: true, changed: true });
+    assert.deepEqual(maintenance(appRoot, executable, rootState, 'apply', { sudo: true }), { ok: true, changed: true, mainChanged: false });
     for (const name of fs.readdirSync(rootState)) {
       assert.equal(fs.statSync(path.join(rootState, name)).uid, process.getuid(), `${name} left owned by root`);
     }
-    assert.deepEqual(maintenance(appRoot, executable, rootState, 'restore', { sudo: true }), { ok: true, changed: true });
+    assert.deepEqual(maintenance(appRoot, executable, rootState, 'restore', { sudo: true }), { ok: true, changed: true, mainChanged: false });
     assertPristine();
     for (const file of Object.values(files)) {
       assert.equal(fs.statSync(file).uid, process.getuid(), `${file} left owned by root after the elevated run`);

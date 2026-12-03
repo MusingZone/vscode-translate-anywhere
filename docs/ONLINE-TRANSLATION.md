@@ -36,7 +36,7 @@ Baidu's documentation URLs returned only a client-rendered navigation shell duri
 
 ## How to use it
 
-1. After updating, run **Developer: Reload Window** in **every** open VS Code window, or restart VS Code. Translations for all windows are answered by whichever window owns the local bridge; versions before 0.7.0 cannot hand it over, so an unreloaded older window would keep translating with AI. This version shows a warning and a sidebar notice when that happens. The existing reversible UI integration may also need repair/reload because the injected runtime changed.
+1. After updating, reload the VS Code window you are using. The authenticated shared bridge stays with one stable owner and hands over only to a newer extension version, so switching focus does not change the provider or interrupt queued work. If an owner is too old to support handover, this version shows a warning and the required recovery step. For integrated-browser pages, reload the affected page first; a full VS Code restart is not normally required.
 2. Open Translate Anywhere → **Translation engine** → **Online (no API key)**. The permission dialog for the selected service opens immediately.
 3. Choose **Google Translate (experimental)**, or **MyMemory**. Source language defaults to automatic detection for both. Switching to a service that is not allowed yet asks again.
 4. Read the disclosure and confirm (or click **Allow this service** directly under the engine picker later). Permission is separate for each service, local to the VS Code profile, and is not enabled by changing or syncing settings.

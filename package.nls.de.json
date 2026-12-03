@@ -26,6 +26,7 @@
   "config.surfaces.chat": "Chat und Agents-Fenster (Willkommensansicht, Antworten, Rückfragen, Tool-Bestätigungen, Banner, Eingabehinweise)",
   "config.surfaces.settings": "Einstellungs- und Tastenkombinations-Editor",
   "config.surfaces.extensionPages": "Detailseiten von Erweiterungen (README, Änderungsprotokoll) und Webviews anderer Erweiterungen (Panels, Seitenleistenansichten, benutzerdefinierte Editoren)",
+  "config.surfaces.browser": "Seiten im integrierten Browser, einschließlich lokalem HTML",
   "config.surfaces.welcome": "Willkommensseite und Anleitungen",
   "config.surfaces.workbenchUI": "Chat-Anpassungen (einschließlich Migrationen), Benachrichtigungen, Dialoge, Hover-Karten, Arbeitsbereichsvertrauen und Ansichtsmeldungen",
   "config.shortcuts.paragraph": "Tastenkombination, die den Absatz unter der Maus übersetzt (oder wiederherstellt), z. B. `Alt+Z` oder `Ctrl+Shift+Y`. Leer lassen zum Deaktivieren. Außerhalb unterstützter Bereiche behält die Taste ihre normale Funktion in VS Code. Diese Tastenkombinationen werden in der Seite verarbeitet und daher hier statt unter „Tastenkombinationen“ festgelegt. [In der Seitenleiste festlegen](command:translateAnywhere.openSidebar?%5B%22scParagraph%22%5D).",

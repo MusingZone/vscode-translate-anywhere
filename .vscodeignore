@@ -11,6 +11,7 @@ docs/**
 test/**
 tools/vendor/**
 tools/package.js
+tools/privacy-audit.js
 tools/*.py
 **/__pycache__/**
 node_modules/**

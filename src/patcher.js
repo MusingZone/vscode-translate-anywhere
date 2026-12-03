@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { installBrowserRelay } = require('./browser-relay');
 
 const BEGIN = '/* IMMERSIVE_TRANSLATE_BEGIN */';
 const END = '/* IMMERSIVE_TRANSLATE_END */';
@@ -13,6 +14,8 @@ const pathsFor = root => ({
   html: path.join(root, 'out', 'vs', 'code', 'electron-browser', 'workbench', 'workbench.html'),
   loader: path.join(root, 'out', 'vs', 'code', 'electron-browser', 'workbench', 'workbench.js'),
   webview: path.join(root, 'out', 'vs', 'workbench', 'contrib', 'webview', 'browser', 'pre', 'index.html'),
+  browserMain: path.join(root, 'out', 'mainImpl.js'),
+  browserPreload: path.join(root, 'out', 'vs', 'platform', 'browserView', 'electron-browser', 'preload-browserView.js'),
   product: path.join(root, 'product.json'),
   // The Agents window (VS Code 1.146+) is a separate renderer with its own page, loader and bundle.
   sessionsBundle: path.join(root, 'out', 'vs', 'sessions', 'sessions.desktop.main.js'),
@@ -20,7 +23,7 @@ const pathsFor = root => ({
   sessionsLoader: path.join(root, 'out', 'vs', 'sessions', 'electron-browser', 'sessions.js')
 });
 // Absent in VS Code versions without the Agents window; those installations are patched without them.
-const OPTIONAL = new Set(['sessionsBundle', 'sessionsHtml', 'sessionsLoader']);
+const OPTIONAL = new Set(['sessionsBundle', 'sessionsHtml', 'sessionsLoader', 'browserMain', 'browserPreload']);
 const KIND = { sessionsBundle: 'bundle', sessionsHtml: 'html', sessionsLoader: 'loader' };
 // VS Code's integrity check: base64 SHA-256 without padding, compared to product.json "checksums".
 const vscodeChecksum = text => crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('base64').replace(/=+$/, '');
@@ -35,6 +38,12 @@ const CHECKSUMMED = {
 // "Reload Window" keeps the renderer process, which serves module scripts from its in-memory cache by URL, so a
 // reload would keep running the previously loaded bundle. Versioned URLs make every new patch load fresh.
 const STAMP = /\?imt=[0-9a-f]+/g;
+const BROWSER_SERVICE = /this\.cdpService=([A-Za-z_$][\w$]*);this\.browserViewService=([A-Za-z_$][\w$]*);/g;
+const BROWSER_HOOK =
+  'globalThis.__imtBrowserServices={cdp:this.cdpService,browsers:this.browserViewService};' +
+  'globalThis.__imtInstallBrowserRelay?.(globalThis.__imtBrowserServices);';
+const LEGACY_BROWSER_MAIN_ATTACH =
+  /\(globalThis\.__imtAttachBrowserMain\?\.\(([$\w]+)\.ipc\),((?:[$\w]+)\.ipc\.on\(["']vscode:browserView:keydown["'],(?:[$\w]+)\))\)/g;
 // Per window type: how the page loads its loader, how the loader imports the bundle, and where product.json is
 // relative to the page.
 const WINDOWS = {
@@ -65,9 +74,15 @@ const freshHelper = product => `globalThis.__imtFreshChecksums=async()=>{try{` +
 function withoutOurPatch(key, text, endpoint) {
   key = KIND[key] || key;
   const block = new RegExp(`\\n${escapeRegExp(BEGIN)}[\\s\\S]*?${escapeRegExp(END)}\\n`, 'g');
-  if (key === 'bundle') return text.replace(block, '').split(FRESH).join('');
+  if (key === 'bundle') return text.replace(block, '').split(FRESH).join('').split(BROWSER_HOOK).join('')
+    .split('globalThis.__imtBrowserServices={cdp:this.cdpService,browsers:this.browserViewService};' +
+      'globalThis.__imtInstallBrowserRelay?.(globalThis.__imtBrowserServices);').join('');
   if (key === 'html') return text.replace(` ${endpoint};`, ';').replace(STAMP, '');
   if (key === 'loader') return text.replace(STAMP, '');
+  if (key === 'browserMain') return text.replace(block, '')
+    .replace(LEGACY_BROWSER_MAIN_ATTACH, '$2')
+    .replace(/\(globalThis\.__imtAttachBrowser\((\w+)\),(\w+\.ipc\.on\("vscode:browserView:keydown",\w+\))\)/g, '$2');
+  if (key === 'browserPreload') return text.replace(block, '');
   if (key === 'webview') {
     return text.replace(block, '').replace(`connect-src ${endpoint}; `, '').replace(/'sha256-[A-Za-z0-9+/=]+'/g, "'sha256'");
   }
@@ -106,7 +121,9 @@ async function withPatchLock(stateFolder, action, { timeoutMs = 600000, staleMs 
 
 // The injected config identifies the runtime by content, not by extension version, so releases that leave the
 // runtime unchanged do not rewrite VS Code's files (no administrator prompt, no reload).
-const patchConfig = ({ endpoint, token, runtime }) => ({ endpoint, token, uiHash: digest(runtime).slice(0, 16) });
+const patchConfig = ({ endpoint, token, runtime }) => ({
+  endpoint, token, uiHash: digest(runtime).slice(0, 16)
+});
 
 // True when this installation's patched files were written after `since` (ms), i.e. a renderer started before
 // that moment is still running the unpatched (or previously patched) UI.
@@ -163,7 +180,10 @@ function addConnectSource(html, endpoint) {
 // Injects the runtime into one window type's bundle, allows the bridge in its page CSP and versions its URLs.
 function patchWindow(window, originals, block, config) {
   const { keys } = window;
-  const source = originals[keys.bundle];
+  let source = originals[keys.bundle];
+  if ([...source.matchAll(BROWSER_SERVICE)].length === 1) {
+    source = source.replace(BROWSER_SERVICE, match => match + BROWSER_HOOK);
+  }
   if (!source.includes('Copyright (C) Microsoft Corporation')) throw new Error('Unsupported workbench bundle');
   const html0 = originals[keys.html];
   // Optional: an unknown future layout only loses the reload-without-warning nicety, not translation.
@@ -185,7 +205,8 @@ function patchWindow(window, originals, block, config) {
 }
 
 function patchSources(originals, runtime, config) {
-  const block = `${BEGIN}\n;(${runtime})(${JSON.stringify(config)});\n${END}`;
+  const relay = `;(${installBrowserRelay.toString()})(globalThis,${JSON.stringify(config)},(${runtime}));`;
+  const block = `${BEGIN}\n;(${runtime})(${JSON.stringify(config)});\n${relay}\n${END}`;
   const patched = patchWindow(WINDOWS.workbench, originals, block, config);
   if (originals.sessionsBundle !== undefined && originals.sessionsHtml !== undefined) {
     // Best effort: an Agents window layout this version does not recognize stays untouched.
@@ -219,8 +240,17 @@ function patchSources(originals, runtime, config) {
     .replace(`'sha256-${oldHash}'`, `'sha256-${newHash}'`)
     .replace("frame-src 'self';", `connect-src ${config.endpoint}; frame-src 'self';`);
   patched.webview = webview;
+  if (originals.browserMain !== undefined) patched.browserMain = originals.browserMain;
+  if (originals.browserPreload !== undefined) patched.browserPreload = originals.browserPreload;
   if (originals.product !== undefined) patched.product = updateChecksums(originals.product, patched);
   return patched;
+}
+
+function supportsBrowser(originals) {
+  const supported = source => typeof source === 'string' &&
+    [...source.matchAll(BROWSER_SERVICE)].length === 1;
+  return supported(originals.bundle) &&
+    (originals.sessionsBundle === undefined || supported(originals.sessionsBundle));
 }
 
 function atomicWrite(file, text) {
@@ -276,9 +306,14 @@ function applyPatch(root, stateFolder, runtime, config) {
     }
   }
   const patched = patchSources(originals, runtime, config);
-  if (Object.keys(files).every(key => current[key] === patched[key] && state?.files[key])) return { changed: false, stateFile };
+  const browserUnsupported = !supportsBrowser(originals);
+  const changedKeys = Object.keys(files).filter(key => current[key] !== patched[key]);
+  if (changedKeys.length === 0 && Object.keys(files).every(key => state?.files[key])) {
+    return { changed: false, stateFile, browserUnsupported, mainChanged: false };
+  }
   // Preflight every target before changing any file.
-  for (const file of Object.values(files)) {
+  for (const key of changedKeys) {
+    const file = files[key];
     fs.accessSync(file, fs.constants.W_OK);
     const probe = file + '.immersive-translate.tmp';
     fs.writeFileSync(probe, '', { flag: 'wx' });
@@ -295,7 +330,8 @@ function applyPatch(root, stateFolder, runtime, config) {
   }
   const written = [];
   try {
-    for (const [key, file] of Object.entries(files)) {
+    for (const key of changedKeys) {
+      const file = files[key];
       atomicWrite(file, patched[key]);
       written.push(key);
     }
@@ -309,13 +345,16 @@ function applyPatch(root, stateFolder, runtime, config) {
     if (rollbackErrors.length) throw new Error(`${error}; rollback failed: ${rollbackErrors.join('; ')}`);
     throw error;
   }
-  return { changed: true, stateFile };
+  return {
+    changed: true, stateFile, browserUnsupported,
+    mainChanged: current.browserMain !== undefined && patched.browserMain !== current.browserMain
+  };
 }
 
-function restorePatch(root, stateFolder) {
+function restorePatch(root, stateFolder, details = false) {
   root = normalizeRoot(root);
   const stateFile = path.join(stateFolder, `patch-${digest(root).slice(0, 16)}.json`);
-  if (!fs.existsSync(stateFile)) return false;
+  if (!fs.existsSync(stateFile)) return details ? { changed: false, mainChanged: false } : false;
   const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
   const restore = [];
   for (const record of Object.values(state.files)) {
@@ -342,7 +381,9 @@ function restorePatch(root, stateFolder) {
     if (errors.length) throw new Error(`${error}; restore rollback failed: ${errors.join('; ')}`);
     throw error;
   }
-  return restore.length > 0;
+  const changed = restore.length > 0;
+  const mainChanged = restore.some(record => path.basename(record.file).toLowerCase() === 'mainimpl.js');
+  return details ? { changed, mainChanged } : changed;
 }
 
 module.exports = { applyPatch, restorePatch, patchSources, pathsFor, digest, normalizeRoot, withPatchLock, patchConfig, patchedAfter, pruneStaleStates };

@@ -146,7 +146,7 @@ Use GitHub's [custom domain configuration guide](https://docs.github.com/en/page
   2. Select and hover in Chat, Markdown preview, Release Notes, Settings and an extension details page.
   3. Try Alt+Z and Alt+W, and the sidebar.
   4. Disable/restore, restart, and confirm there is no “corrupt installation” warning.
-- [ ] No secrets or personal paths: `git grep -n -i -E "token|password|apikey|C:\\\\Users"` shows only expected code.
+- [ ] No secrets or local environment fingerprints: `npm run privacy:audit` passes against both the source tree and every generated VSIX. Use synthetic provider and model names in changelogs, tests and screenshots; do not copy real local configuration labels into release materials.
 
 ## 6. Build the packages
 
