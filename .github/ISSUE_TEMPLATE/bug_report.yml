@@ -1,0 +1,86 @@
+name: Bug report
+description: Report broken behavior, a crash, a UI regression or a wrong translation.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search the existing issues first. Remove confidential text, API keys, personal paths and private log content before submitting.
+  - type: input
+    id: extension-version
+    attributes:
+      label: Translate Anywhere version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: vscode-version
+    attributes:
+      label: VS Code version
+      description: Use Help → About, or copy the version shown by the VS Code issue reporter.
+      placeholder: "1.149.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Remote / SSH / WSL / container
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      multiple: true
+      options:
+        - Chat / Agents
+        - Markdown preview
+        - Release Notes / Settings / workbench UI
+        - Extension webview
+        - Integrated browser
+        - Settings sidebar
+        - Translation engine / dictionary
+        - Installation / reload / restore
+        - Other
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the visible error and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Select ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostics
+      description: 'Run "Translate Anywhere: Copy Sanitized Diagnostics for Feedback" and review the result before pasting.'
+      render: json
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log excerpt or screenshot
+      description: Optional. Remove confidential source text, paths, keys and tokens.
+      render: shell
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed confidential text, credentials, tokens and personal file paths.
+          required: true

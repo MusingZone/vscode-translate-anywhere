@@ -2,6 +2,28 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.0] - 2026-12-06
+
+One month after its first public release, Translate Anywhere reaches 1.0. This release includes substantial changes under the hood, a key-free AI Horde option, and a simpler way to share feedback.
+
+### Added
+- **AI Horde, a key-free Online service.** Choose **Best available model** or pin a model from the live catalog. The service is clearly marked as community-powered: volunteer workers receive the text, queues can exceed the 60-second limit, and long texts are better handled by AI or another Online service. Leaked reasoning, double-encoded replies, untranslated echoes and damaged placeholder tags are rejected or repaired before display.
+- **Optional MyMemory contact email.** Stored only in VS Code Secret Storage and sent only to MyMemory, it can raise that service's documented daily allowance from 5,000 to 50,000 characters.
+- **A quiet feedback section in the sidebar.** It stays folded until needed. Choose a category, optionally add where it happened, and send it with or without a written description. **Open on GitHub** prepares an issue where you can also paste or drop a screenshot; **Copy** only copies the prepared report. Direct posting, when available, still requires a final confirmation. The Command Palette offers the same entry point.
+
+### Changed
+- **Integration is never reloaded behind the user's back.** After enabling or repairing it, the extension offers **Reload now (recommended)**, **Use a new window** to preserve an active Chat/Agent turn, or **Not now**.
+- **The patch boundary is smaller.** VS Code's `product.json` stays byte-for-byte unchanged, patch records cover only files owned by this extension, and old and new renderer windows can coexist without a false corrupt-installation warning.
+- **Online-service consent is in place.** The **Allow <service>** action sits next to that service's privacy statement; changing an engine or provider no longer opens a modal permission dialog.
+- **AI Horde's catalog is curated and responsive.** Translation-oriented Qwen, Gemma, GLM, DeepSeek and Mistral models are preferred; uncensored, role-play and debug variants are excluded. The sidebar shows the last known catalog immediately and lets users refresh it separately.
+- **The 1.0 notice stays out of the way.** Only users upgrading from 0.x see one short note, and it is not shown alongside a reload prompt. Fresh installs keep the normal welcome.
+
+### Fixed
+- **Disable & Restore takes effect immediately.** A full VS Code exit is no longer required; an already-loaded window can reload later, when the current Chat/Agent turn is idle.
+- **Status reporting is clearer and read-only.** **Show Status** reports the installation state, validates backups and shows the effective checksum result without changing files.
+- **Integrated-browser relay ownership is stable.** Opening another browser editor no longer replaces the relay, and an obsolete isolated world cannot remove or reclaim controls owned by its replacement.
+- **Markdown Preview, Release Notes and other extension webviews stay on VS Code's native loading path and styles.** Only this extension's own sidebar opts into the worker-free fallback used to survive a damaged Service Worker cache.
+
 ## [0.10.0] - Integrated browser, stable relay and cross-window translation
 
 ### Added

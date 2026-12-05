@@ -62,19 +62,23 @@ const WINDOWS = {
 };
 const withoutChecksums = text => text.replace(/"checksums"\s*:\s*\{[^}]*\}/, '');
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-// VS Code's main process reads product.json once at launch, so after (re)patching, a window reload would still
-// compare the new files against stale checksums and show "Your Code installation appears to be corrupt".
-// The integrity check is redirected to the checksums currently on disk (same check a full restart performs).
+// product.json stays pristine. Old renderer windows keep their in-memory pristine checksums, while a newly
+// loaded patched renderer verifies all unmodified files and deliberately excludes the files this extension
+// owns (those are verified against patch state by the extension host). This lets a new renderer coexist with
+// an active old Chat window and makes restore unable to leave the "installation corrupt" warning behind.
 const FRESH = '(await globalThis.__imtFreshChecksums?.())||';
 const ISPURE = /(async _isPure\(\)\{let \w+=)(this\.productService\.checksums\|\|\{\};)/;
+const PATCHED_PATHS = JSON.stringify(Object.values(CHECKSUMMED));
 const freshHelper = product => `globalThis.__imtFreshChecksums=async()=>{try{` +
   `const r=await fetch(new URL('${product}',location.href),{cache:'no-store'});` +
-  `const p=r.ok?await r.json():null;return p&&p.checksums&&typeof p.checksums==='object'?p.checksums:null}catch{return null}};`;
+  `const p=r.ok?await r.json():null;if(!p?.checksums||typeof p.checksums!=='object')return null;` +
+  `const checksums={...p.checksums};for(const path of ${PATCHED_PATHS})delete checksums[path];return checksums}catch{return null}};`;
 // Removes exactly what patchSources adds, so "only our patch differs" can be verified against the backup.
 function withoutOurPatch(key, text, endpoint) {
   key = KIND[key] || key;
   const block = new RegExp(`\\n${escapeRegExp(BEGIN)}[\\s\\S]*?${escapeRegExp(END)}\\n`, 'g');
-  if (key === 'bundle') return text.replace(block, '').split(FRESH).join('').split(BROWSER_HOOK).join('')
+  if (key === 'bundle') return text.replace(block, '')
+    .split(FRESH).join('').split(BROWSER_HOOK).join('')
     .split('globalThis.__imtBrowserServices={cdp:this.cdpService,browsers:this.browserViewService};' +
       'globalThis.__imtInstallBrowserRelay?.(globalThis.__imtBrowserServices);').join('');
   if (key === 'html') return text.replace(` ${endpoint};`, ';').replace(STAMP, '');
@@ -157,16 +161,6 @@ function pruneStaleStates(stateFolder) {
   return removed;
 }
 
-function updateChecksums(product, patched) {
-  let result = product;
-  for (const [key, rel] of Object.entries(CHECKSUMMED)) {
-    if (patched[key] === undefined) continue;
-    const pattern = new RegExp(`("${rel.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}"\\s*:\\s*")([^"]*)(")`);
-    result = result.replace(pattern, (_all, open, _old, close) => open + vscodeChecksum(patched[key]) + close);
-  }
-  return result;
-}
-
 function addConnectSource(html, endpoint) {
   let count = 0;
   const result = html.replace(/connect-src(\s+)([^;"]+)(;)/g, (match, space, sources, end) => {
@@ -186,8 +180,16 @@ function patchWindow(window, originals, block, config) {
   }
   if (!source.includes('Copyright (C) Microsoft Corporation')) throw new Error('Unsupported workbench bundle');
   const html0 = originals[keys.html];
-  // Optional: an unknown future layout only loses the reload-without-warning nicety, not translation.
-  const bundleSource = ISPURE.test(source) ? source.replace(ISPURE, `$1${FRESH}$2`) : source;
+  let checksummed = false;
+  if (typeof originals.product !== 'string') throw new Error('Unsupported product.json layout; installation left unchanged');
+  let checksums;
+  try { checksums = JSON.parse(originals.product).checksums || {}; }
+  catch { throw new Error('Unsupported product.json layout; installation left unchanged'); }
+  checksummed = Object.hasOwn(checksums, CHECKSUMMED[keys.bundle]);
+  if (checksummed && !ISPURE.test(source)) {
+    throw new Error('Unsupported VS Code integrity-check layout; installation left unchanged');
+  }
+  const bundleSource = checksummed ? source.replace(ISPURE, `$1${FRESH}$2`) : source;
   const bundleBlock = bundleSource === source ? block : block.replace(`${BEGIN}\n`, `${BEGIN}\n${freshHelper(window.product)}\n`);
   const bundle = bundleSource + '\n' + bundleBlock + '\n';
   let html = addConnectSource(html0, config.endpoint);
@@ -242,7 +244,8 @@ function patchSources(originals, runtime, config) {
   patched.webview = webview;
   if (originals.browserMain !== undefined) patched.browserMain = originals.browserMain;
   if (originals.browserPreload !== undefined) patched.browserPreload = originals.browserPreload;
-  if (originals.product !== undefined) patched.product = updateChecksums(originals.product, patched);
+  // Keep product.json byte-for-byte pristine so renderer windows started before the patch keep valid checksums.
+  if (originals.product !== undefined) patched.product = originals.product;
   return patched;
 }
 
@@ -386,4 +389,57 @@ function restorePatch(root, stateFolder, details = false) {
   return details ? { changed, mainChanged } : changed;
 }
 
-module.exports = { applyPatch, restorePatch, patchSources, pathsFor, digest, normalizeRoot, withPatchLock, patchConfig, patchedAfter, pruneStaleStates };
+// Read-only integrity view for "Show Status". It does not repair anything and does not create missing files.
+function inspectInstallation(root, stateFolder) {
+  root = normalizeRoot(root);
+  const stateFile = path.join(stateFolder, `patch-${digest(root).slice(0, 16)}.json`);
+  if (!fs.existsSync(stateFile)) return { tracked: false, stateFile, overall: 'untracked' };
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const files = {};
+  let unexpected = false;
+  let allOriginal = true;
+  let allPatched = true;
+  let backupsValid = true;
+  for (const [key, record] of Object.entries(state.files || {})) {
+    const currentExists = fs.existsSync(record.file);
+    const backupExists = fs.existsSync(record.backup);
+    const currentHash = currentExists ? digest(fs.readFileSync(record.file, 'utf8')) : '';
+    const backupHash = backupExists ? digest(fs.readFileSync(record.backup, 'utf8')) : '';
+    const status = !currentExists ? 'missing'
+      : currentHash === record.originalHash ? 'original'
+      : currentHash === record.patchedHash ? 'patched' : 'changed-outside';
+    const backup = backupExists && backupHash === record.originalHash ? 'valid' : 'invalid';
+    if (status === 'changed-outside' || status === 'missing') unexpected = true;
+    if (status !== 'original') allOriginal = false;
+    if (record.patchedHash !== record.originalHash && status !== 'patched') allPatched = false;
+    if (backup !== 'valid') backupsValid = false;
+    files[key] = { status, backup };
+  }
+  let productChecksumsMatch = false;
+  let effectiveChecksumsMatch = false;
+  try {
+    const productFile = state.files?.product?.file;
+    if (productFile && fs.existsSync(productFile)) {
+      const checksums = JSON.parse(fs.readFileSync(productFile, 'utf8')).checksums || {};
+      productChecksumsMatch = Object.entries(CHECKSUMMED).every(([key, relative]) => {
+        const record = state.files?.[key];
+        if (!record?.file || !fs.existsSync(record.file)) return true;
+        return checksums[relative] === vscodeChecksum(fs.readFileSync(record.file, 'utf8'));
+      });
+      effectiveChecksumsMatch = Object.entries(CHECKSUMMED).every(([key, relative]) => {
+        const record = state.files?.[key];
+        if (!record?.file || !fs.existsSync(record.file)) return true;
+        return record.patchedHash !== record.originalHash || checksums[relative] === vscodeChecksum(fs.readFileSync(record.file, 'utf8'));
+      });
+    }
+  } catch { productChecksumsMatch = false; effectiveChecksumsMatch = false; }
+  const checksumsValid = allOriginal ? productChecksumsMatch : effectiveChecksumsMatch;
+  const overall = unexpected ? 'changed-outside' : !backupsValid || !checksumsValid ? 'invalid'
+    : allOriginal ? 'original' : allPatched ? 'patched' : 'mixed';
+  return { tracked: true, stateFile, root, overall, files, backupsValid, productChecksumsMatch, effectiveChecksumsMatch };
+}
+
+module.exports = {
+  applyPatch, restorePatch, inspectInstallation, patchSources, pathsFor, digest, normalizeRoot,
+  withPatchLock, patchConfig, patchedAfter, pruneStaleStates, withoutOurPatch
+};

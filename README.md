@@ -5,8 +5,10 @@
 Translate what you read in VS Code: **Chat**, the **Agents window**, **Markdown preview**, the **integrated browser** (including local HTML), and other built-in pages, plus the pages and views of **other extensions** (webview panels, sidebar views, custom editors such as a **PDF viewer**). Select text and hover the small red dot, or press a key to translate the paragraph under the mouse or the whole page. You pick the keys in the [sidebar](#settings-sidebar).
 
 - **Words** come from an offline dictionary.
-- **Phrases, sentences and pages** go to the engine you choose: an AI model (GitHub Copilot through VS Code, or your own OpenAI, Claude, Gemini, DeepSeek, Qwen… key), a token-free online service, or nothing at all in offline-only mode.
+- **Phrases, sentences and pages** go to the engine you choose: an AI model (GitHub Copilot through VS Code, or your own OpenAI, Claude, Gemini, DeepSeek, Qwen… key), a free Online service that needs no personal key, or nothing at all in offline-only mode.
 - **Text editors are never touched.** Nothing happens while you write code.
+
+> **Version 1.0, one month after the first public release.** There have been many changes under the hood. If you run into a problem, let me know through the new **Feedback** section in the sidebar. I’ll take a look and follow up.
 
 <picture><img src="docs/images/en/demo.gif" alt="Look up a word, translate a sentence, a paragraph and the whole page" width="100%"></picture>
 
@@ -20,7 +22,7 @@ Translate what you read in VS Code: **Chat**, the **Agents window**, **Markdown 
 | **Paragraph translation** | Hover a paragraph and press the paragraph key (**Alt+Z** by default). Press again to remove the translation. |
 | **Full-page translation** | Press the full-page key (**Alt+W** by default) to translate the Chat conversation, preview or page you are working in; press again to restore. Show the translation only (default) or both languages. |
 | **Other extensions too** | Any extension page built on a webview (dashboards, sidebar views, custom editors such as a PDF viewer) works like a built-in page. No per-extension setup. |
-| **Your choice of engine** | AI, a token-free online service, or the offline dictionary only. See [Translation engines](#translation-engines). |
+| **Your choice of engine** | AI, a free public Online service, or the offline dictionary only. See [Translation engines](#translation-engines). |
 | **Markdown as preview** | One click in the sidebar makes `.md` files open as a rendered preview by default; one more click undoes it. |
 | **Your languages** | 20 target languages. The interface is in English, Simplified Chinese or German and follows VS Code by default. |
 
@@ -72,10 +74,10 @@ Click the **文A** icon in the Activity Bar. Everything is in one panel:
 
 - **Integration**: status, **Enable / Repair** and **Disable & Restore**.
 - **Shortcuts & how to use**: record new shortcuts, **Try it on a sample page**, open Markdown as a preview by default. Click the red dot to change its size, color, border and shape, or use your own image.
-- **Translation** and **AI engine** (or **Online translation**): engine, target language, full-page mode, provider, model and API key.
+- **Translation** and **AI engine** (or **Online translation**): engine, target language, full-page mode, provider, public/community model and optional MyMemory contact email.
 - **Vocabulary** and **Offline dictionary**: saved entries with CSV export; dictionary status and a local file option.
 
-Every option except API keys and online-service permissions is an ordinary VS Code setting that syncs with Settings Sync. All settings and commands are listed on the extension's **Features** tab in VS Code.
+Every option except Secret Storage values (API keys and the optional MyMemory contact email) and online-service permissions is an ordinary VS Code setting that syncs with Settings Sync. All settings and commands are listed on the extension's **Features** tab in VS Code.
 
 ## Translation engines
 
@@ -84,7 +86,7 @@ Words found in the offline dictionary are always answered locally. Everything el
 | Engine | Text goes to | You need | Choose it when |
 | --- | --- | --- | --- |
 | **AI** *(default)* | A VS Code language model, or an AI provider you add a key for | GitHub Copilot or another VS Code model, or an API key | You want the best quality for sentences and pages. |
-| **Online** | Google Translate (experimental) or MyMemory | Nothing; allow the service once | You have no AI model or key. |
+| **Online** | AI Horde (free community AI), Google Translate (experimental) or MyMemory | No personal API key; allow the service once | You want hosted translation without using your VS Code/personal AI account. |
 | **Offline only** | Nowhere | Nothing | You only look up words, or must not send text anywhere. |
 
 <details>
@@ -103,10 +105,11 @@ With multiple VS Code windows, translations use the focused window's model provi
 </details>
 
 <details>
-<summary><b>Online: Google Translate and MyMemory</b></summary>
+<summary><b>Online: AI Horde, Google Translate and MyMemory</b></summary>
 
+- **AI Horde (free community AI)** is best for short selections. It uses an anonymous public API and a live catalog of translation-suited models, with **Best available** as the simple default. Volunteer workers receive the text; queues may exceed the 60-second total timeout, and long-passage quality can vary. Do not use it for confidential text or source code. It does not use your personal model, Copilot quota or API key.
 - **Google Translate (experimental)** uses an unofficial endpoint that may stop working; corporate proxies often block it.
-- **MyMemory** is a documented anonymous API with 5,000 characters per day.
+- **MyMemory** is a documented anonymous API with 5,000 characters per day; an optional contact email, stored only in VS Code Secret Storage, raises its documented allowance to 50,000.
 - Each service needs a one-time local permission, which you can revoke. If AI mode finds no model, the extension offers to switch to online translation.
 - Details, privacy and limits: [docs/ONLINE-TRANSLATION.md](docs/ONLINE-TRANSLATION.md).
 
@@ -124,14 +127,18 @@ With multiple VS Code windows, translations use the focused window's model provi
 
 ## How the integration works
 
-VS Code gives extensions no API to read selections or draw popups inside Chat, Release Notes, Settings or the built-in Markdown preview. So, **after you consent**, the extension adds a small script to VS Code's own UI files. Click **Enable…** in the welcome notification or **Enable / Repair** in the sidebar; after a successful patch, the current window reloads automatically.
+VS Code gives extensions no API to read selections or draw popups inside Chat, Release Notes, Settings or the built-in Markdown preview. So, **after you consent**, the extension adds a small script to VS Code's own UI files. Click **Enable / Repair** in the sidebar or **Enable…** in the welcome notification. Applying is safe and user-controlled:
 
-- **Files changed:** `workbench.desktop.main.js` and `workbench.html`, the Agents window's `sessions.desktop.main.js` and `sessions.html` (where present), the webview `index.html`, and the matching `checksums` in `product.json`. Integrated-browser translation uses VS Code's existing BrowserView/CDP service from the renderer and runs in a unique isolated world. The new integration never modifies `mainImpl.js` or `preload-browserView.js`; an upgrade removes and restores any legacy patch in those files.
-- **Reversible:** originals are backed up byte for byte, patches are applied atomically, and files changed by anyone else are never overwritten. **Disable & Restore** puts the originals back.
-- **Sidebar resilience:** while integration is enabled, this extension's self-contained sidebar uses VS Code's worker-free webview mode. Other webviews still depend on VS Code's service worker.
-- **Survives updates:** after a VS Code update the integration is reapplied automatically. Reload the window to load a new renderer integration. Integrated-browser pages are discovered by the renderer, including later navigations and frames; an affected page can normally be reloaded without restarting VS Code's main process.
+1. **Recommended:** choose **Reload now** after any active Chat/Agent turn finishes. That activates every supported surface in the current window. The prompt warns that an active turn can be interrupted by a reload.
+2. **If you need to keep working:** choose **Use a new window**. The same workspace opens with a fresh renderer while the current Chat stays untouched.
+3. **Or postpone:** choose **Not now**. Newly opened webviews already use the updated files; Chat, Settings and Agents need a later reload or a fresh window.
+
+- **Files changed:** `workbench.desktop.main.js` and `workbench.html`, the Agents window's `sessions.desktop.main.js` and `sessions.html` (where present), and the shared webview `index.html`. `product.json` is kept byte-for-byte pristine so old and new renderer windows can safely coexist. Integrated-browser translation uses VS Code's existing BrowserView/CDP service from the renderer and runs in a unique isolated world. The new integration never modifies `mainImpl.js` or `preload-browserView.js`; an upgrade restores any legacy patch in those files.
+- **Reversible:** originals are backed up byte for byte, patches are applied atomically, and files changed by anyone else are never overwritten. **Disable & Restore** makes the integration inactive immediately and restores the disk. Newly opened webviews/windows are pristine; an already-loaded renderer can wait until its Chat/Agent turn is idle before reloading to unload the inactive code. No full application exit is required for the current architecture.
+- **Sidebar resilience:** while integration is enabled, this extension's self-contained sidebar uses VS Code's worker-free webview mode. Other webviews (Markdown preview, Release Notes and other extensions) keep VS Code's own loading path and styles untouched.
+- **Survives updates:** after a VS Code update the integration is reapplied automatically. Reopen affected webviews for webview surfaces, or use a fresh/reloaded renderer for Chat and Settings. Integrated-browser pages are discovered by the renderer, including later navigations and frames; an affected page can normally be reloaded without restarting VS Code's main process.
 - **Administrator rights only when needed:** if you cannot write to the installation folder, each change asks once for confirmation (UAC, the macOS password dialog or polkit). No service or background elevated process is created.
-- **Uninstalling** restores the files at the next full restart. If enabling needed administrator confirmation, click **Disable & Restore** before uninstalling.
+- **Uninstalling** restores the files in VS Code's uninstall hook. New windows/webviews use the originals; reload an affected existing window later when its work is idle. If enabling needed administrator confirmation, click **Disable & Restore** before uninstalling.
 
 <details>
 <summary><b>Requirements</b></summary>
@@ -147,7 +154,7 @@ VS Code gives extensions no API to read selections or draw popups inside Chat, R
 
 - **No telemetry.** The extension collects and sends no usage data.
 - **Dictionary lookups are local.** The only dictionary network access is the one-time download.
-- **AI translation** sends the selected text, or the paragraph or page being translated, only to the provider you chose. **Online translation** sends text only after you allow the service on this computer; MyMemory may retain it, so do not send confidential text or code there.
+- **AI translation** sends the selected text, or the paragraph or page being translated, only to the provider you chose. **Online translation** sends text only after you allow the service on this computer. AI Horde distributes the prompt to a volunteer worker; MyMemory may retain text and share it with translation partners. Do not send confidential text, source code or credentials to either service.
 - Page translation sends visible text with short markers such as `<g1>…</g1>` in place of links and other inline elements. Link targets, code and setting IDs are not sent.
 - Workbench and webview UI talk to the extension over `127.0.0.1:17865`, protected by a random per-installation token and an origin check. Integrated-browser requests are relayed by the trusted workbench through VS Code's existing BrowserView/CDP service. Page JavaScript runs outside the isolated world and receives neither Electron IPC, the bridge token nor the random relay capability; CDP requests are additionally checked against their isolated execution context, route and size.
 - **Vocabulary** is saved on this computer and, when VS Code Settings Sync is on (with **Extensions** included), synced through your Settings Sync account to your other computers. It is never sent anywhere else.
@@ -160,19 +167,29 @@ Start with the sidebar: the **Integration** status shows whether the integration
 
 | Symptom | Cause and fix |
 | --- | --- |
-| No red dot after selecting text | If the status is not **Active**, click **Enable / Repair**; the window reloads automatically after a successful enable. If it is active, the page type may be switched off under **Where to translate…**. Code editors are never covered, by design. |
+| No red dot after selecting text | If the status is not **Active**, click **Enable / Repair**. Then choose **Reload now (recommended)** when the current Chat is idle, or **Use a new window** if the Chat must keep running. A webview can also be closed and reopened. If the status is active, the page type may be switched off under **Where to translate…**. Code editors are never covered, by design. |
 | The popup shows an error | *Not authorized*: click **Allow access** under **AI engine**. Quota, model or network errors: choose another model or switch to the online engine. For API providers, check the key and **Base URL**. **Show log** has the details. |
 | A shortcut does nothing | Point at a paragraph for **Alt+Z**, or click inside the pane you want to translate for **Alt+W** (full-page translation uses its in-page shortcut rather than a Command Palette command; code editors are ignored by design, and webviews need focus inside the webview frame). Check the key in the sidebar (empty means off). Offline-only mode translates single words only. |
 | Translation is slow | Use a lightweight model: **Test speed** marks the fast ones suited to translation as **Recommended**. |
-| Online translation fails | Google is often blocked behind corporate proxies: switch to MyMemory. MyMemory allows 5,000 characters a day; when that is used up, switch to AI. |
+| Online translation fails | Google's endpoint is often unreachable in mainland China and behind some corporate proxies: switch to MyMemory or AI Horde. MyMemory allows 5,000 anonymous characters a day, or 50,000 with a contact email. AI Horde depends on volunteer workers; if it is slow or a long paragraph comes back untranslated, try again or pick another model. |
 | A paragraph shows both languages in "translation only" mode | The engine dropped the paragraph's format markers, so it is shown bilingually to keep its links. Try another model or service. |
-| Translation stopped after a VS Code update | The update replaced the integrated files. The extension reapplies them automatically; reload the window once. If it reports *Installation changed outside this extension*, close windows still running an older version of the extension and click **Enable / Repair**. |
+| Translation stopped after a VS Code update | The update replaced the integrated files. The extension reapplies them automatically; reopen affected webviews and load Chat/Settings in a new or reloaded window. If it reports *Installation changed outside this extension*, close windows still running an older version of the extension and click **Enable / Repair**. |
 | Integrated browser translation cannot connect | Reload the affected browser page first. If it still fails, reload the VS Code window, run **Translate Anywhere: Show Status**, and check that integration is enabled. The renderer-only relay does not modify or require restarting VS Code's resident main process. |
-| VS Code reports a corrupt installation | Expected once after **Disable & Restore**: fully quit and restart VS Code. |
-| A webview fails with `Could not register service worker` / `InvalidStateError` | The integrated Translate Anywhere sidebar avoids this dependency, but other webviews (and the sidebar when integration is disabled) still depend on VS Code. Save your work and fully exit all VS Code windows, including the Agents window, then reopen. A window reload may not clear a lingering process. If the error persists, check for leftover VS Code processes; do not delete settings or extension storage. |
+| VS Code reports a corrupt installation | Run **Show Status** first. Since 1.0.0, patches keep `product.json` pristine, so an older Chat window can coexist with a new patched renderer. `overall: "patched"` plus `effectiveChecksumsMatch: true` is the expected applied state. If the status is `changed-outside` or `invalid`, use **Disable & Restore** or reinstall; do not dismiss it as a stale cache. |
+| Markdown preview images, Release Notes or other webviews fail with `Could not register service worker` / `InvalidStateError` | VS Code's own webview cache in this profile is damaged; the extension does not alter those webviews. Quit VS Code completely (all windows, including the Agents window), rename or delete the `Service Worker` folder in the VS Code user-data folder that contains `User`, then start VS Code again. Do not delete settings or extension storage. |
 | Enabling fails on macOS or Linux | That VS Code copy is read-only: on macOS, move it to */Applications*; for Snap or Flatpak, use the `.deb`, `.rpm` or `.tar.gz` build instead. |
 
-Still stuck? [Open an issue](https://github.com/MusingZone/vscode-translate-anywhere/issues) with your VS Code version and the relevant lines from **Show log**.
+Still need help? Open **Feedback** in the sidebar, or run **Translate Anywhere: Send Feedback** from the Command Palette.
+
+## Feedback and support
+
+- The **Feedback** section in the sidebar is collapsed until you open it. Choose a type and, optionally, where it happened. **A few words are optional—choosing the items alone is fine.** You can review the attached diagnostics before anything leaves VS Code.
+- **Open on GitHub** (default) opens a prefilled issue in your browser for you to review and submit. **Copy** puts the same text on the clipboard and sends nothing.
+- A screenshot alone is fine too: open on GitHub, then paste or drop it into the issue. Check it for private information first; the extension neither reads your clipboard nor uploads images.
+- If you are already signed in to GitHub in VS Code, **Post as &lt;account&gt;** can create the issue directly after a confirmation step. It reuses the session scopes VS Code already holds for GitHub Copilot, so no new permission is introduced; the token is used for that single request and never stored or logged.
+- Attached diagnostics contain only version, platform, UI language, enabled surfaces, engine category and integrity state. No translated text, API keys, bridge tokens, workspace paths, model IDs, custom URLs or log contents. **Copy Sanitized Diagnostics for Feedback** copies the same summary.
+- Detailed reports can still use the structured [bug and feature forms](https://github.com/MusingZone/vscode-translate-anywhere/issues/new/choose). Please do not include confidential text or secrets.
+- For vulnerabilities, do not open a public issue; use [private vulnerability reporting](https://github.com/MusingZone/vscode-translate-anywhere/security/advisories/new).
 
 ## Contributing
 

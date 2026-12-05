@@ -26,8 +26,8 @@ Official reference: <https://code.visualstudio.com/api/working-with-extensions/p
 | `package.json`, `package.nls*.json` | ✅ | ✅ | Manifest and English / Chinese / German UI strings |
 | `README*.md`, `CHANGELOG.md`, `LICENSE.txt`, `SECURITY.md`, `THIRD-PARTY-NOTICES.md` | ✅ | ✅ | Documentation |
 | `PUBLISHING.md`, `CONTRIBUTING.md` | ✅ | ❌ | This guide; contributor guide |
-| `test/`, `tools/*.py`, `tools/package.js` | ✅ | ❌ | Tests, image generation, packaging |
-| `.github/workflows/` | ✅ | ❌ | CI (`ci.yml`) and tag releases (`release.yml`) |
+| `test/`, `tools/*.py`, `tools/package.js`, `tools/release-notes.js` | ✅ | ❌ | Tests, image generation, packaging, release-note extraction |
+| `.github/workflows/`, `.github/ISSUE_TEMPLATE/` | ✅ | ❌ | CI, tag releases and structured feedback forms |
 | `dist/`, `tools/vendor/`, `node_modules/`, `JOURNAL.md` | ❌ | ❌ | Build output, raw ECDICT / HanDeDict sources, dependencies, private notes (all in `.gitignore`) |
 
 ## 2. Push the source to GitHub
@@ -136,6 +136,7 @@ Use GitHub's [custom domain configuration guide](https://docs.github.com/en/page
 ## 5. Pre-flight checklist (every release)
 
 - [ ] `version` in `package.json` is bumped (SemVer), and `CHANGELOG.md` has a matching section.
+- [ ] `node tools/release-notes.js` prints the intended current-version summary and no neighbouring changelog sections.
 - [ ] Unit tests pass: `npm test` (patcher, bridge, providers, online services, engine routing/consent, dictionary download, German lookup, vocabulary, string-table parity; record the current test count in the release journal).
 - [ ] UI tests pass (optional, need Playwright and Chrome):
   - `python tools/ui-dom-test.py`, which tests the injected runtime;
@@ -197,7 +198,7 @@ git push origin v<ver>
 
 The `Release` workflow (`.github/workflows/release.yml`) does three things:
 1. Runs the unit tests and the real-VS Code integration test on Windows, macOS and Linux (`.github/workflows/ci.yml`).
-2. Builds all eight VSIXs and attaches them to a GitHub release named after the tag.
+2. Builds all eight VSIXs, extracts the matching `CHANGELOG.md` section through `tools/release-notes.js`, and attaches them to a GitHub release named after the tag.
 3. Publishes the lite packages to the Marketplace through Trusted Publishing (OIDC).
 
 Without a Trusted Publishing policy, the publish step fails. In that case, publish manually as above.

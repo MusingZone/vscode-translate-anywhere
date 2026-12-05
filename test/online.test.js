@@ -1,11 +1,21 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator, splitSegments } = require('../src/online');
+const {
+  ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator, splitSegments, filterAIHordeModels,
+  AI_HORDE_CHAT_URL, AI_HORDE_MODELS_URL, AI_HORDE_GUEST_KEY
+} = require('../src/online');
 
 const json = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 const google = text => json([[[text, 'source']], null, 'en']);
 const mymemory = text => json({ responseStatus: 200, quotaFinished: false, responseData: { translatedText: text } });
+const hordeModels = () => json({ data: [
+  { id: 'Qwen/Qwen4-35B-A3B', top_provider: { max_completion_tokens: 16384 } },
+  { id: 'Qwen/Qwen3.8-Flash-Next', top_provider: { max_completion_tokens: 3584 } },
+  { id: 'koboldcpp/gemma-4-E4B-it', top_provider: { max_completion_tokens: 2048 } }
+] });
+const hordeReply = text => json({ model: 'Qwen/Qwen4-35B-A3B', choices: [{ finish_reason: 'stop',
+  message: { role: 'assistant', content: text } }] });
 const options = { provider: 'google', source: 'auto', target: 'zh-CN', text: 'Hello world.' };
 
 test('online providers and languages match the manifest; existing users retain AI', () => {
@@ -70,6 +80,176 @@ test('MyMemory uses Autodetect for an automatic source and splits long multibyte
   const text = ' \n' + '你好😀'.repeat(150) + '\n\n  第二段 ';
   assert.equal(await translator.translate({ provider: 'mymemory', text, source: 'zh-CN', target: 'de' }), text);
   assert.ok(calls > 3);
+});
+
+test('AI Horde lists only translation-suited models that accept the requested output, largest limit first', () => {
+  const models = filterAIHordeModels([
+    { id: 'gpt-6-luna', top_provider: { max_completion_tokens: 4096 } },
+    { id: 'koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic', top_provider: { max_completion_tokens: 4096 } },
+    { id: 'koboldcpp/L3-8B-Stheno-v3.2', top_provider: { max_completion_tokens: 4096 } },
+    { id: 'tiny/Qwen-0.6B', top_provider: { max_completion_tokens: 512 } },
+    { id: 'koboldcpp/gemma-4-E4B-it', top_provider: { max_completion_tokens: 2048 } },
+    { id: 'Qwen/Qwen3.8-Flash-Next', top_provider: { max_completion_tokens: 3584 } },
+    { id: 'Qwen/Qwen4-35B-A3B', top_provider: { max_completion_tokens: 16384 } }
+  ]);
+  assert.deepEqual(models.map(model => model.id), [
+    'Qwen/Qwen4-35B-A3B', 'Qwen/Qwen3.8-Flash-Next', 'koboldcpp/gemma-4-E4B-it'
+  ]);
+});
+
+test('AI Horde uses its public anonymous guest API, pinned model, translation prompt and memory-only cache', async () => {
+  let calls = 0;
+  const translator = new OnlineTranslator({ fetchImpl: async (url, init) => {
+    calls++;
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.headers.Authorization, `Bearer ${AI_HORDE_GUEST_KEY}`);
+    assert.equal(url, AI_HORDE_CHAT_URL, 'a pinned model needs no model list');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers['X-Title'], 'Translate Anywhere');
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, 'Qwen/Qwen4-35B-A3B');
+    assert.equal(body.stream, true);
+    assert.equal(body.horde.include_reasoning, false);
+    assert.equal(body.messages.length, 2);
+    assert.match(body.messages[0].content, /technical documentation|dictionary and translator/);
+    assert.deepEqual(JSON.parse(body.messages[1].content), { text: 'Hello world.' });
+    return hordeReply('你好，世界。');
+  } });
+  const request = { provider: 'aihorde', source: 'auto', target: 'zh-CN',
+    targetLanguage: 'Simplified Chinese', modelId: 'Qwen/Qwen4-35B-A3B', ...{ text: options.text } };
+  const deltas = [];
+  assert.equal(await translator.translate({ ...request, onDelta: delta => deltas.push(delta) }), '你好，世界。');
+  assert.equal(await translator.translate(request), '你好，世界。');
+  assert.deepEqual(deltas, ['你好，世界。']);
+  assert.equal(calls, 1, 'the repeated request is served from the memory cache');
+});
+
+test('AI Horde automatic mode chooses a bounded model set and never touches the personal VS Code model API', async () => {
+  let requestBody;
+  const translator = new OnlineTranslator({ fetchImpl: async (url, init) => {
+    if (url === AI_HORDE_MODELS_URL) return hordeModels();
+    requestBody = JSON.parse(init.body);
+    return hordeReply('自动结果');
+  } });
+  assert.equal(await translator.translate({
+    provider: 'aihorde', source: 'auto', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+    text: 'Automatic result', modelId: ''
+  }), '自动结果');
+  assert.equal(requestBody.model, undefined);
+  assert.deepEqual(requestBody.models, [
+    'Qwen/Qwen4-35B-A3B', 'Qwen/Qwen3.8-Flash-Next', 'koboldcpp/gemma-4-E4B-it'
+  ]);
+  assert.ok(requestBody.models.length <= 5);
+});
+
+test('AI Horde streams are cleaned and validated before anything reaches the caller', async () => {
+  const sse = fragments => new Response([
+    ...fragments.flatMap(content => ['data: ' + JSON.stringify({ choices: [{ delta: { content } }] }), '']),
+    'data: [DONE]',
+    ''
+  ].join('\n'), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } });
+  let calls = 0;
+  const translator = new OnlineTranslator({ retryDelays: [0], fetchImpl: async (_url, init) => {
+    const prompt = JSON.parse(init.body).messages[0].content;
+    // The first worker echoes the instructions; the retry leaks reasoning split across fragments.
+    return ++calls === 1 ? sse([prompt.slice(0, 40), prompt.slice(40)])
+      : sse(['The user wants', ' Chinese.</th', 'ink>你好，', '世界。']);
+  } });
+  const deltas = [];
+  assert.equal(await translator.translate({
+    provider: 'aihorde', source: 'auto', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+    modelId: 'Qwen/Qwen4-35B-A3B', text: 'Hello world.', onDelta: delta => deltas.push(delta)
+  }), '你好，世界。');
+  assert.equal(calls, 2);
+  assert.deepEqual(deltas, ['你好，世界。'], 'neither the echo nor the reasoning is shown');
+
+  const failed = new OnlineTranslator({ fetchImpl: async () =>
+    new Response(`data: ${JSON.stringify({ error: { message: 'No worker accepted the request' } })}\n\ndata: [DONE]\n`, {
+      headers: { 'Content-Type': 'text/event-stream' }
+    }) });
+  await assert.rejects(failed.translate({
+    provider: 'aihorde', source: 'auto', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+    modelId: 'Qwen/Qwen4-35B-A3B', text: 'Another sentence.'
+  }), /No worker accepted/);
+});
+
+test('AI Horde repairs worker quirks seen live: leaked reasoning, double-encoded UTF-8 and echoed instructions', async () => {
+  const replies = [
+    'The user wants Chinese.</think>推送前请先运行 npm test。',
+    Buffer.from('运行 npm test。', 'utf8').toString('latin1'),
+    'Grüße aus Köln'
+  ];
+  let echoed = 0;
+  const translator = new OnlineTranslator({ retryDelays: [0], fetchImpl: async (_url, init) => {
+    if (replies.length) return hordeReply(replies.shift());
+    echoed++;
+    return hordeReply(JSON.parse(init.body).messages[0].content);
+  } });
+  const request = text => translator.translate({ provider: 'aihorde', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+    modelId: 'Qwen/Qwen4-35B-A3B', text });
+  assert.equal(await request('One.'), '推送前请先运行 npm test。');
+  assert.equal(await request('Two.'), '运行 npm test。');
+  assert.equal(await request('Three.'), 'Grüße aus Köln', 'genuine Latin-1 text is left alone');
+  await assert.rejects(request('Four.'), /returned no translation/);
+  assert.equal(echoed, 2, 'an echo is retried once on another worker, then reported');
+});
+
+test('AI Horde retries a worker that returns long markup untranslated or with placeholder tags', async () => {
+  const source = '<g1>Feedback flow</g1>: the current version requests a broad scope and posts a public issue directly.';
+  const replies = [
+    '<gN>Feedback flow</gN>: The current version requests a broad scope and posts a public issue directly.',
+    source,
+    '<g1>反馈流程</g1>：当前版本请求过宽的权限并直接发布公开 issue。'
+  ];
+  const translator = new OnlineTranslator({ retryDelays: [0, 0], fetchImpl: async () => hordeReply(replies.shift()) });
+  const request = text => translator.translate({ provider: 'aihorde', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+    modelId: 'Qwen/Qwen4-35B-A3B', mode: 'markup', text });
+  assert.equal(await request(source), '<g1>反馈流程</g1>：当前版本请求过宽的权限并直接发布公开 issue。');
+  assert.equal(replies.length, 0);
+  replies.push('VS Code');
+  assert.equal(await request('VS Code'), 'VS Code', 'short names may legitimately stay unchanged');
+  replies.push('Ein <gN>-Tag bleibt erhalten.');
+  assert.equal(await request('A literal <gN> tag stays.'), 'Ein <gN>-Tag bleibt erhalten.', 'placeholders already in the source are fine');
+});
+
+test('MyMemory can send a locally supplied contact email for the documented higher quota', async () => {
+  let contact;
+  const translator = new OnlineTranslator({ fetchImpl: async url => {
+    contact = new URL(url).searchParams.get('de');
+    return mymemory('translated');
+  } });
+  await translator.translate({ ...options, provider: 'mymemory', source: 'en', email: 'reader@example.com' });
+  assert.equal(contact, 'reader@example.com');
+});
+
+test('AI Horde unwraps only a complete text JSON envelope before echo validation and display', async () => {
+  const source = 'Translate what you read in VS Code: <g1>Chat</g1>, <g2>Markdown preview</g2> and other built-in pages.';
+  const translated = '翻译你在 VS Code 中看到的内容：<g1>聊天</g1>、<g2>Markdown 预览</g2>和其他内置页面。';
+  const replies = [
+    JSON.stringify({ text: translated }),
+    '```json\n' + JSON.stringify({ text: translated }) + '\n```',
+    JSON.stringify({ text: source }),
+    '{"text": "truncated',
+    JSON.stringify({ text: translated, explanation: 'unexpected' }),
+    translated
+  ];
+  const deltas = [];
+  const translator = new OnlineTranslator({ retryDelays: [0, 0, 0], fetchImpl: async () => hordeReply(replies.shift()) });
+  const request = () => {
+    translator.cache.clear();
+    return translator.translate({ provider: 'aihorde', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+      modelId: 'Qwen/Qwen4-35B-A3B', mode: 'markup', text: source, onDelta: delta => deltas.push(delta) });
+  };
+  assert.equal(await request(), translated);
+  assert.equal(await request(), translated);
+  assert.equal(await request(), translated);
+  assert.deepEqual(deltas, [translated, translated, translated], 'JSON syntax, malformed output and echoes never reach the caller');
+  assert.equal(replies.length, 0);
+
+  const failed = new OnlineTranslator({ retryDelays: [], fetchImpl: async () => hordeReply('{"text":42}') });
+  await assert.rejects(failed.translate({ provider: 'aihorde', target: 'zh-CN', modelId: 'test', text: source }), /unsupported translation JSON/);
+  assert.equal(failed.cache.size, 0);
 });
 
 test('online cache is case-sensitive and isolated by provider, source and target', async () => {
@@ -193,6 +373,23 @@ test('online timeout includes queue wait and releases all slots', async () => {
     ]);
     assert.equal(translator.active, 0);
     assert.equal(translator.queue.length, 0);
+  } finally { clearInterval(keepAlive); }
+});
+
+test('AI Horde timeout explains queue wait and discourages full-page translation', async t => {
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    assert.equal(ms, 60000);
+    return originalTimeout(25);
+  });
+  const keepAlive = setInterval(() => {}, 100);
+  try {
+    const translator = new OnlineTranslator({ fetchImpl: (_url, { signal }) =>
+      new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })) });
+    await assert.rejects(translator.translate({ provider: 'aihorde', target: 'zh-CN', modelId: 'test', text: 'Hello.' }),
+      /timed out after 60 s.*AI Horde queue wait.*not recommended for full-page/);
+    assert.equal(translator.cache.size, 0);
+    assert.equal(translator.active, 0);
   } finally { clearInterval(keepAlive); }
 });
 

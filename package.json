@@ -2,7 +2,7 @@
   "name": "vscode-translate-anywhere",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.10.0",
+  "version": "1.0.0",
   "publisher": "MusingZone",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -24,6 +24,8 @@
     "markdown",
     "bilingual",
     "ai translate",
+    "free AI translation",
+    "AI Horde translation",
     "翻译",
     "划词翻译",
     "段落翻译",
@@ -179,6 +181,11 @@
         "title": "%command.setApiKey%"
       },
       {
+        "command": "translateAnywhere.setMyMemoryEmail",
+        "category": "Translate Anywhere",
+        "title": "%command.setMyMemoryEmail%"
+      },
+      {
         "command": "translateAnywhere.downloadDictionary",
         "category": "Translate Anywhere",
         "title": "%command.downloadDictionary%"
@@ -203,6 +210,16 @@
         "category": "Translate Anywhere",
         "title": "%command.showLog%",
         "icon": "$(output)"
+      },
+      {
+        "command": "translateAnywhere.reportIssue",
+        "category": "Translate Anywhere",
+        "title": "%command.reportIssue%"
+      },
+      {
+        "command": "translateAnywhere.copyDiagnostics",
+        "category": "Translate Anywhere",
+        "title": "%command.copyDiagnostics%"
       }
     ],
     "configuration": {
@@ -230,15 +247,24 @@
           "default": "google",
           "enum": [
             "google",
-            "mymemory"
+            "mymemory",
+            "aihorde"
           ],
           "enumItemLabels": [
             "Google Translate (experimental)",
-            "MyMemory"
+            "MyMemory",
+            "AI Horde (free community AI)"
           ],
           "scope": "application",
           "order": 0.2,
           "markdownDescription": "%config.online.provider%"
+        },
+        "translateAnywhere.online.modelId": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "order": 0.25,
+          "markdownDescription": "%config.online.modelId%"
         },
         "translateAnywhere.online.sourceLanguage": {
           "type": "string",
@@ -618,6 +644,12 @@
       ]
     },
     "menus": {
+      "commandPalette": [
+        {
+          "command": "translateAnywhere.authorizeOnline",
+          "when": "false"
+        }
+      ],
       "view/title": [
         {
           "command": "translateAnywhere.showLog",

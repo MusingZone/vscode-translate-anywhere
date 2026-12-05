@@ -46,7 +46,7 @@ async function stage(extension) {
   const patched = () => fs.readFileSync(files.bundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN')
     && fs.readFileSync(files.webview, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN');
   if (!extension) throw new Error('Extension not found');
-  // activate() only settles after the "Reload Window" notification is answered, so watch the effects instead.
+  // Integration continues after activate() without waiting for the staged activation choice, so watch disk effects.
   if (process.env.IMT_STAGE === 'integrate') {
     await waitFor('the extension to patch VS Code on startup', patched);
     const response = await fetch(`http://127.0.0.1:${process.env.TRANSLATE_ANYWHERE_PORT || 17865}/status`,

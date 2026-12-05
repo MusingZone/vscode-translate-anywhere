@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest an improvement to translation, usability, setup or compatibility.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the user problem and the smallest useful change. Please search existing issues before submitting.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow is this for?
+      description: A concrete example is more useful than an implementation request.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: What would success look like from the user's point of view?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What can you do today, and why is it insufficient?
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Translation quality / engines
+        - Setup / reload / restore
+        - Chat / Agents
+        - Markdown / webviews / browser
+        - Sidebar / usability
+        - Performance / reliability
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed confidential text, credentials, tokens and personal file paths.
+          required: true

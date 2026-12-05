@@ -1,11 +1,74 @@
 'use strict';
 
+const { buildPrompt, sseData } = require('./providers');
+
+const AI_HORDE_CHAT_URL = 'https://oai.aihorde.net/v1/chat/completions';
+const AI_HORDE_MODELS_URL = 'https://oai.aihorde.net/v1/models';
+const AI_HORDE_GUEST_KEY = '0000000000';
+const AI_HORDE_MODEL_CACHE_MS = 60000;
+const AI_HORDE_MAX_TOKENS = 1024;
 const ONLINE_PROVIDERS = {
   google: { label: 'Google Translate (experimental)', url: 'https://translate.googleapis.com/translate_a/single' },
-  mymemory: { label: 'MyMemory', url: 'https://api.mymemory.translated.net/get' }
+  mymemory: { label: 'MyMemory', url: 'https://api.mymemory.translated.net/get' },
+  aihorde: { label: 'AI Horde (free community AI)' }
 };
 const ONLINE_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'uk',
   'ar', 'hi', 'vi', 'th', 'id', 'tr', 'pl', 'nl'];
+// Instruction-tuned families that translate well; uncensored, role-play and debug fine-tunes do not.
+const AI_HORDE_MODEL_FAMILIES = /(?:qwen|gemma|glm|deepseek|mistral)/i;
+const AI_HORDE_MODEL_EXCLUDES = /(?:uncensored|abliterat|heretic|roleplay|nsfw|(?:^|[-_/])rp(?:[-_/]|$)|debug)/i;
+
+function retryAfterSeconds(value) {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds);
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, (date - Date.now()) / 1000) : 0;
+}
+
+// Workers must accept the requested output length. Larger limits come first: they usually belong to larger models,
+// while tiny models (0.6B-2B) advertise only a few hundred tokens.
+function filterAIHordeModels(items) {
+  const seen = new Set();
+  return (Array.isArray(items) ? items : [])
+    .map(item => ({ id: String(item?.id || '').trim(), maxTokens: Number(item?.top_provider?.max_completion_tokens) || 0 }))
+    .filter(model => model.id && !seen.has(model.id) && seen.add(model.id) && AI_HORDE_MODEL_FAMILIES.test(model.id) &&
+      !AI_HORDE_MODEL_EXCLUDES.test(model.id) && model.maxTokens >= AI_HORDE_MAX_TOKENS)
+    .sort((a, b) => b.maxTokens - a.maxTokens || a.id.localeCompare(b.id));
+}
+
+async function errorDetail(response) {
+  try {
+    const text = await response.text();
+    try {
+      const data = JSON.parse(text);
+      return String(data?.error?.message || data?.message || data?.error || text).slice(0, 300);
+    } catch { return String(text).slice(0, 300); }
+  } catch { return ''; }
+}
+
+async function listAIHordeModels({ fetchImpl = fetch, signal } = {}) {
+  let response;
+  try {
+    response = await fetchImpl(AI_HORDE_MODELS_URL, {
+      signal, redirect: 'error', credentials: 'omit',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${AI_HORDE_GUEST_KEY}`, 'X-Title': 'Translate Anywhere' }
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new Error('AI Horde: could not load the free model list. Check connectivity and try again.', { cause: error });
+  }
+  if (!response.ok) {
+    const detail = await errorDetail(response);
+    throw new Error(`AI Horde: model list HTTP ${response.status}${detail ? `: ${detail}` : ''}.`);
+  }
+  let data;
+  try { data = await response.json(); }
+  catch { throw new Error('AI Horde: invalid model list response.'); }
+  const models = filterAIHordeModels(data?.data);
+  if (!models.length) throw new Error('AI Horde: no translation-suitable community model is online right now.');
+  return models;
+}
 
 // Keep paragraph boundaries and whitespace outside requests; MyMemory allows at most 500 UTF-8 bytes.
 function splitSegments(text, maxBytes = 500) {
@@ -52,14 +115,132 @@ function decodeEntities(text) {
   });
 }
 
-async function translateSegment({ provider, text, source, target, signal, fetchImpl }) {
+// The reply is buffered, not streamed to the caller: leaked reasoning, double-encoded UTF-8 and echoed
+// instructions can only be recognised in the complete text, and an echo is retried on another worker.
+async function translateWithAIHorde({
+  text, targetLanguage, modelId, models, mode, signal, fetchImpl
+}) {
+  const selection = modelId ? { model: modelId } : { models };
+  const body = {
+    ...selection,
+    messages: [
+      { role: 'system', content: buildPrompt(mode, targetLanguage) + ' Return the translated text itself, never a JSON object or a quoted JSON string.' },
+      { role: 'user', content: JSON.stringify({ text }) }
+    ],
+    max_tokens: AI_HORDE_MAX_TOKENS,
+    temperature: 0,
+    stream: true,
+    horde: { include_reasoning: false }
+  };
+  let response;
+  try {
+    response = await fetchImpl(AI_HORDE_CHAT_URL, {
+      method: 'POST', signal, redirect: 'error', credentials: 'omit',
+      headers: {
+        Accept: 'application/json', 'Content-Type': 'application/json',
+        Authorization: `Bearer ${AI_HORDE_GUEST_KEY}`, 'X-Title': 'Translate Anywhere'
+      },
+      body: JSON.stringify(body)
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Error('AI Horde: network request failed. The community service may be unavailable; try again later.', { cause: error });
+  }
+  if (!response.ok) {
+    const detail = await errorDetail(response);
+    const shouldRetry = response.headers?.get?.('x-should-retry');
+    const limited = (response.status === 429 || response.status === 503) && shouldRetry !== 'false';
+    const quota = response.status === 402 ? ' Free anonymous capacity is unavailable right now; try later.' : '';
+    throw Object.assign(new Error(`AI Horde: HTTP ${response.status}.${quota}${detail ? ` ${detail}` : ''}`), {
+      retryable: limited, retryAfter: retryAfterSeconds(response.headers?.get?.('retry-after'))
+    });
+  }
+  let data;
+  let translation = '';
+  if ((response.headers.get('content-type') || '').includes('event-stream')) {
+    for await (const payload of sseData(response.body)) {
+      if (!payload) continue;
+      if (payload === '[DONE]') break;
+      let event;
+      try { event = JSON.parse(payload); } catch { continue; }
+      if (event.error) throw new Error(`AI Horde: ${String(event.error.message || event.error).slice(0, 300)}`);
+      const fragment = event.choices?.[0]?.delta?.content || '';
+      if (!fragment) continue;
+      translation += fragment;
+      if (translation.length > 6000) throw new Error('AI Horde: the translation exceeded 6000 characters.');
+    }
+  } else {
+    try { data = await response.json(); }
+    catch { throw new Error('AI Horde: invalid JSON response.'); }
+    if (data?.error) throw new Error(`AI Horde: ${String(data.error.message || data.error).slice(0, 300)}`);
+    const content = data?.choices?.[0]?.message?.content;
+    translation = typeof content === 'string' ? content
+      : Array.isArray(content) ? content.map(part => part?.text || '').join('') : '';
+  }
+  if (typeof translation !== 'string') translation = '';
+  translation = cleanAIHordeText(translation);
+  if (!translation || translation.length > 6000) throw new Error('AI Horde: empty or invalid translation.');
+  // Some workers echo the instructions instead of answering; another worker may do better.
+  if (translation.startsWith(body.messages[0].content.slice(0, 60))) {
+    throw Object.assign(new Error('AI Horde: the community worker returned no translation. Try again.'), { retryable: true, retryAfter: 0 });
+  }
+  // Weak workers sometimes copy the placeholder names from the instructions (<gN>) or return the text untranslated.
+  const placeholder = /<\s*\/?\s*[gx]\s*[a-z]\w*\s*\/?\s*>/i;
+  if ((placeholder.test(translation) && !placeholder.test(text)) || isEcho(text, translation)) {
+    throw Object.assign(new Error('AI Horde: the community worker returned the text untranslated. Try again.'), { retryable: true, retryAfter: 0 });
+  }
+  return translation;
+}
+
+const plainWords = value => value.replace(/<\s*\/?\s*[gx]\s*\w*\s*\/?\s*>/gi, '').replace(/[\s\p{P}]+/gu, ' ').trim().toLowerCase();
+// Short labels and product names may legitimately stay the same; a whole sentence should not.
+function isEcho(source, translation) {
+  const words = plainWords(source);
+  return words.split(' ').length >= 6 && words === plainWords(translation);
+}
+
+// Volunteer workers differ: some leak reasoning despite include_reasoning=false, some double-encode UTF-8.
+function cleanAIHordeText(text) {
+  const reasoningEnd = text.lastIndexOf('</think>');
+  if (reasoningEnd >= 0) text = text.slice(reasoningEnd + '</think>'.length);
+  text = text.trim();
+  if (/[\u0080-\u00ff]/.test(text) && !/[^\u0000-\u00ff]/.test(text)) {
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(text, char => char.charCodeAt(0))); }
+    catch { /* genuine Latin-1 text */ }
+  }
+  const fenced = /^```json\s*\n([\s\S]*?)\n```\s*$/i.exec(text);
+  if (fenced) text = fenced[1].trim();
+  if (text.startsWith('{')) {
+    let data;
+    try { data = JSON.parse(text); }
+    catch {
+      throw Object.assign(new Error('AI Horde: the worker returned malformed translation JSON. Try again.'), { retryable: true, retryAfter: 0 });
+    }
+    if (!data || Object.keys(data).length !== 1 || typeof data.text !== 'string') {
+      throw Object.assign(new Error('AI Horde: the worker returned an unsupported translation JSON object. Try again.'), { retryable: true, retryAfter: 0 });
+    }
+    text = data.text.trim();
+  }
+  return text;
+}
+
+async function translateSegment({
+  provider, text, source, target, targetLanguage, mode, modelId, models, email, signal, fetchImpl
+}) {
   const preset = ONLINE_PROVIDERS[provider];
+  if (provider === 'aihorde') {
+    return translateWithAIHorde({
+      text, targetLanguage, modelId, models, mode, signal, fetchImpl
+    });
+  }
   const url = new URL(preset.url);
   if (provider === 'google') {
     url.search = new URLSearchParams({ client: 'gtx', sl: source, tl: target, dt: 't', q: text }).toString();
   } else {
     // MyMemory detects the source language itself when given "Autodetect".
-    url.search = new URLSearchParams({ q: text, langpair: `${source === 'auto' ? 'Autodetect' : source}|${target}`, mt: '1' }).toString();
+    const params = new URLSearchParams({ q: text, langpair: `${source === 'auto' ? 'Autodetect' : source}|${target}`, mt: '1' });
+    if (email) params.set('de', email);
+    url.search = params.toString();
   }
   let response;
   try {
@@ -73,7 +254,7 @@ async function translateSegment({ provider, text, source, target, signal, fetchI
     throw Object.assign(new Error(`${preset.label}: HTTP ${response.status}.${limited ? (provider === 'google'
       ? ' Google is temporarily refusing requests from your network (common behind shared corporate proxies). Try again shortly or switch the online service to MyMemory in the Translate Anywhere sidebar.'
       : ' Rate limit reached; try later or choose another engine.') : ''}`), {
-      retryable: limited, retryAfter: Number(response.headers?.get?.('retry-after')) || 0
+      retryable: limited, retryAfter: retryAfterSeconds(response.headers?.get?.('retry-after'))
     });
   }
   let data;
@@ -88,7 +269,8 @@ async function translateSegment({ provider, text, source, target, signal, fetchI
     translation = data[0].map(part => part[0]).join('');
   } else {
     if (data?.quotaFinished || Number(data?.responseStatus) === 429) {
-      throw new Error('MyMemory: daily quota exhausted (anonymous allowance: 5,000 characters/day). Try later or choose another engine.');
+      const allowance = email ? '50,000' : '5,000';
+      throw new Error(`MyMemory: daily quota exhausted (${allowance} characters/day with the current contact-email setting). Try later or choose another engine.`);
     }
     if (Number(data?.responseStatus) !== 200 || data?.mtLangSupported === false) {
       throw new Error('MyMemory: translation rejected. Check the source/target language and service quota.');
@@ -135,6 +317,8 @@ class OnlineTranslator {
     this.active = 0;
     this.queue = [];
     this.cache = new Map();
+    this.aiHordeModels = [];
+    this.aiHordeModelsAt = 0;
   }
 
   async acquire(signal) {
@@ -158,16 +342,32 @@ class OnlineTranslator {
     else this.active--;
   }
 
-  async translate({ provider, text, source = 'auto', target, signal, onDelta }) {
+  async listAIHordeModels({ force = false, signal } = {}) {
+    if (!force && this.aiHordeModels.length && Date.now() - this.aiHordeModelsAt < AI_HORDE_MODEL_CACHE_MS) {
+      return [...this.aiHordeModels];
+    }
+    const available = await listAIHordeModels({ fetchImpl: this.fetchImpl, signal });
+    this.aiHordeModels = available;
+    this.aiHordeModelsAt = Date.now();
+    return [...available];
+  }
+
+  async translate({
+    provider, text, source = 'auto', target, targetLanguage = target, modelId = '', email = '', mode = 'selection',
+    signal, onDelta
+  }) {
     if (!Object.hasOwn(ONLINE_PROVIDERS, provider)) throw new Error('Unknown online translation provider.');
     if (!ONLINE_LANGUAGES.includes(target) || !(source === 'auto' || ONLINE_LANGUAGES.includes(source))) {
       throw new Error('Unsupported online translation language.');
     }
     if (typeof text !== 'string' || !text.trim() || text.length > 1200) throw new Error('Select between 1 and 1200 characters.');
     signal?.throwIfAborted();
-    const key = JSON.stringify([provider, source, target, text]);
+    // AI Horde detects the source language itself.
+    if (provider === 'aihorde') source = 'auto';
+    const key = JSON.stringify([provider, source, target, text, ...provider === 'aihorde' ? [modelId, mode] : []]);
     if (this.cache.has(key)) return this.cache.get(key);
-    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const totalTimeout = provider === 'aihorde' ? Math.max(this.timeoutMs, 60000) : this.timeoutMs;
+    const timeout = AbortSignal.timeout(totalTimeout);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let acquired = false;
     try {
@@ -175,24 +375,36 @@ class OnlineTranslator {
       acquired = true;
       combined.throwIfAborted();
       let translation = '';
-      const segments = splitSegments(text, provider === 'mymemory' ? 500 : 1000);
-      for (const segment of segments) {
+      if (provider === 'aihorde') {
+        // One request keeps paragraph context; the model keeps the line breaks.
+        const models = modelId ? [] : (await this.listAIHordeModels({ signal: combined })).slice(0, 5).map(model => model.id);
+        translation = await translateWithRetry({
+          provider, text, targetLanguage, mode, modelId, models, signal: combined, fetchImpl: this.fetchImpl
+        }, this.retryDelays, this.retryBudgetMs);
         combined.throwIfAborted();
-        const part = segment.whitespace ?? (source === target ? segment.text : await translateWithRetry({
-          provider, text: segment.text, source, target, signal: combined, fetchImpl: this.fetchImpl
-        }, this.retryDelays, this.retryBudgetMs));
+        onDelta?.(translation);
         combined.throwIfAborted();
-        translation += part;
-        if (translation.length > 6000) throw new Error('Online translation exceeded 6000 characters.');
-        onDelta?.(part);
-        combined.throwIfAborted();
+      } else {
+        const segments = splitSegments(text, provider === 'mymemory' ? 500 : 1000);
+        for (const segment of segments) {
+          combined.throwIfAborted();
+          const part = segment.whitespace ?? (source === target ? segment.text : await translateWithRetry({
+            provider, text: segment.text, source, target, email, signal: combined, fetchImpl: this.fetchImpl
+          }, this.retryDelays, this.retryBudgetMs));
+          combined.throwIfAborted();
+          translation += part;
+          if (translation.length > 6000) throw new Error('Online translation exceeded 6000 characters.');
+          onDelta?.(part);
+          combined.throwIfAborted();
+        }
       }
       if (this.cache.size >= 300) this.cache.delete(this.cache.keys().next().value);
       this.cache.set(key, translation);
       return translation;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      if (timeout.aborted) throw new Error('Online translation timed out after 30 s.');
+      if (timeout.aborted) throw new Error(`Online translation timed out after ${Math.round(totalTimeout / 1000)} s.` +
+        (provider === 'aihorde' ? ' AI Horde queue wait is included; it is not recommended for full-page translation. Try a shorter selection or another service.' : ''));
       throw error;
     } finally {
       if (acquired) this.release();
@@ -200,4 +412,7 @@ class OnlineTranslator {
   }
 }
 
-module.exports = { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator, RETRY_BUDGET_MS, splitSegments };
+module.exports = {
+  ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator, RETRY_BUDGET_MS, splitSegments,
+  AI_HORDE_CHAT_URL, AI_HORDE_MODELS_URL, AI_HORDE_GUEST_KEY, filterAIHordeModels
+};

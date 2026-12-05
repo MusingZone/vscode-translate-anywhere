@@ -130,7 +130,7 @@ function immersiveUI(config, transport) {
     .replace(/\{(\d)\}/g, (_all, index) => String(args[index] ?? ''));
   const engineText = key => t(settings.translationEngine === 'online' ? `online${key}` : `ai${key}`);
   const engineIdentity = () => JSON.stringify([settings.translationEngine, settings.targetLanguage,
-    settings.onlineProvider, settings.onlineSourceLanguage, settings.onlineAuthorized]);
+    settings.onlineProvider, settings.onlineModelId, settings.onlineSourceLanguage, settings.onlineAuthorized]);
   // "Ctrl+Shift+Y" style shortcuts, matched on physical key codes so keyboard layouts do not matter.
   function parseShortcut(text) {
     if (typeof text !== 'string' || !text.trim()) return null;

@@ -19,11 +19,19 @@ const STRINGS = {
     mdOn: 'Markdown files open as a preview.', mdSet: 'Open Markdown as preview', mdUndo: 'Open as text again',
     translation: 'Translation', target: 'Target language', pageMode: 'Whole-page translation shows', translationOnly: 'Translation only',
     bilingual: 'Bilingual (original + translation)', autoAI: 'Automatically translate dictionary misses with the selected engine',
-    engine: 'Translation engine', engineAI: 'AI (existing models / API)', engineOnline: 'Online (no API key)', engineOffline: 'Offline dictionary only',
-    online: 'Online translation', sourceLanguage: 'Source language', detectLanguage: 'Detect automatically',
-    googleOnline: 'Google Translate (experimental)', mymemoryOnline: 'MyMemory (5,000 characters/day)',
-    onlineHint: 'Dictionary hits stay offline. Other text is sent directly to the chosen service, never to a fallback. Do not send confidential text or code. Google is unofficial and may stop working. If Google refuses requests (frequent behind corporate proxies), switch to MyMemory. MyMemory may retain text and share it with translation partners. Full-page translation can quickly exhaust its quota.',
-    onlineAllow: 'Allow this service', onlineRevoke: 'Revoke permission', onlineAllowed: 'Allowed on this device', onlineBlocked: 'Not allowed yet: nothing is translated online until you click "Allow this service"',
+    engine: 'Translation engine', engineAI: 'AI (existing models / API)', engineOnline: 'Online (free, no personal key)', engineOffline: 'Offline dictionary only',
+    online: 'Online service', sourceLanguage: 'Source language', detectLanguage: 'Detect automatically',
+    aiHordeOnline: 'AI Horde (free community AI)', googleOnline: 'Google Translate (experimental)', mymemoryOnline: 'MyMemory (daily quota)',
+    onlineModel: 'AI model', onlineBestModel: 'Best available model (automatic)', refreshModels: 'Refresh', onlineTokens: 'tokens',
+    onlineModelHint: 'Only translation-suited Qwen, Gemma and similar active models are listed.',
+    aiHordeHint: 'Best for short selections. AI Horde uses volunteer workers, so queues may exceed the 60-second total limit and long passages can vary in quality. Workers receive your text—do not send confidential material. No personal key is needed, and another service is not tried automatically.',
+    onlineHint: 'Text goes directly to Google. The endpoint is unofficial, can stop or be rate-limited, and query URLs may be logged. Do not send confidential text or code.',
+    myMemoryHint: 'Your optional email is sent with every MyMemory request, stored only in Secret Storage and not synced. Submitted text may be retained and shared; do not send confidential material.',
+    contactEmail: 'Daily quota boost', contactEmailSaved: 'Enabled: 50,000 characters/day', contactEmailMissing: '5,000 characters/day now · 50,000 with email',
+    contactEmailHint: 'Add a valid contact email to use MyMemory’s documented 10× quota. No shared key is used.',
+    setContactEmail: 'Add email for 10× quota', clearContactEmail: 'Manage saved email',
+    onlineAllow: 'Allow this service', allowService: 'Allow {0}', onlineRevoke: 'Revoke permission',
+    onlineAllowed: 'Allowed on this device', onlineBlocked: 'Not allowed yet. Nothing is sent online until you click the Allow button below.',
     staleBridge: 'Another VS Code window still runs the older version {0} and answers translations for all windows, so the engine selected here is not used yet. Reload the other windows (Developer: Reload Window) or restart VS Code.',
     ai: 'AI engine', provider: 'Provider', model: 'Model', chooseModel: '— Choose a model —', recommended: 'Recommended (light & fast)',
     otherModels: 'Other models', hiddenModel: 'hidden in Language Models', missingModel: 'not available',
@@ -43,7 +51,19 @@ const STRINGS = {
     germanDictionary: 'German → Chinese (HanDeDict)', germanIdle: 'Downloads automatically (about 3 MB) on the first German word', germanOff: 'Off',
     dictShared: 'Served by another VS Code window', bundled: 'bundled', downloaded: 'downloaded', custom: 'custom file',
     download: 'Download', choose: 'Choose file…', useDefault: 'Use default',
-    surfaces: 'Where to translate…', allSettings: 'All settings', log: 'Show log'
+    surfaces: 'Where to translate…', allSettings: 'All settings', log: 'Show log', feedback: 'Send feedback',
+    releaseLine: 'Version 1.0 is here, one month after the first release.', releaseLineFeedback: 'Share feedback',
+    fbTitle: 'Feedback', fbBug: 'Something broke', fbIdea: 'Idea', fbPraise: 'Works well', fbOther: 'Other',
+    fbPlaceholder: 'Optional — a few words, or just use the choices above.',
+    fbArea: 'Where did it happen? (optional)', fbAreaNone: 'Not sure / skip',
+    fbAreas: ['Selection / dictionary', 'Paragraph translation', 'Full-page translation', 'Markdown / Release Notes', 'Browser / local HTML', 'Other extensions', 'Sidebar / setup', 'Other'],
+    fbImage: 'A screenshot alone is fine too: open on GitHub, then paste or drop it into the issue. Check it for private information first.',
+    fbAttached: 'Only version and setup details are attached—no translated text, keys, paths or logs.', fbShow: 'Show', fbHide: 'Hide',
+    fbOpen: 'Open on GitHub', fbCopy: 'Copy', fbPost: 'Post as {0}', fbPostAny: 'Post with GitHub account',
+    fbConfirm: 'This creates a public issue on GitHub as {0}.', fbConfirmAny: 'This creates a public issue with your GitHub account.',
+    fbConfirmYes: 'Post publicly', fbCancel: 'Cancel', fbWorking: 'Working…',
+    fbOpened: 'Opened in your browser — review it there, then submit.', fbCopied: 'Copied. Paste it into a new GitHub issue.',
+    fbPosted: 'Thank you — posted as #{0}.', fbView: 'View', fbNotPosted: 'Not posted. You can still open it on GitHub.'
   },
   zh: {
     integration: '界面集成', active: '已启用', off: '未启用', enable: '启用 / 修复', disable: '禁用并恢复',
@@ -61,11 +81,19 @@ const STRINGS = {
     mdOn: 'Markdown 文件默认以预览方式打开。', mdSet: '默认以预览打开 Markdown', mdUndo: '恢复为源码打开',
     translation: '翻译', target: '目标语言', pageMode: '全文翻译显示方式', translationOnly: '仅译文', bilingual: '原文译文对照',
     autoAI: '词典未命中时自动使用所选引擎翻译',
-    engine: '翻译引擎', engineAI: 'AI（已有模型 / API）', engineOnline: '在线翻译（无需 API Key）', engineOffline: '仅离线词典',
-    online: '在线翻译', sourceLanguage: '源语言', detectLanguage: '自动检测',
-    googleOnline: 'Google 翻译（实验性）', mymemoryOnline: 'MyMemory（每天 5,000 字符）',
-    onlineHint: '词典命中仍在本地处理；其他文本直接发送给所选服务，不自动回退。请勿发送机密文本或代码。Google 是非正式接口，可能失效。若 Google 拒绝请求（公司代理网络下常见），请改用 MyMemory。MyMemory 可能保留文本并与翻译合作方共享；全文翻译可能迅速耗尽其额度。',
-    onlineAllow: '允许此服务', onlineRevoke: '撤销授权', onlineAllowed: '已在本机授权', onlineBlocked: '尚未授权：点击「允许此服务」之前不会进行任何在线翻译',
+    engine: '翻译引擎', engineAI: 'AI（已有模型 / API）', engineOnline: '在线翻译（免费、无需个人 Key）', engineOffline: '仅离线词典',
+    online: '在线服务', sourceLanguage: '源语言', detectLanguage: '自动检测',
+    aiHordeOnline: 'AI Horde（免费社区 AI）', googleOnline: 'Google 翻译（实验性）', mymemoryOnline: 'MyMemory（每日限额）',
+    onlineModel: 'AI 模型', onlineBestModel: '最佳可用模型（自动）', refreshModels: '刷新', onlineTokens: '词符',
+    onlineModelHint: '仅列出适合翻译的 Qwen、Gemma 等当前可用模型。',
+    aiHordeHint: '更适合短选段。AI Horde 依赖志愿者 Worker，排队可能超过含等待时间在内的 60 秒上限，长文本质量也不稳定。文本会发送给 Worker，请勿提交机密内容。无需个人 Key；失败后不会自动切换其他服务。',
+    onlineHint: '文本直接发送给 Google。该接口是非正式接口，可能失效或限流，查询 URL 也可能被记录。请勿发送机密文本或代码。',
+    myMemoryHint: '可选邮箱会随每次 MyMemory 请求发送，仅保存在本机 Secret Storage 且不会同步。提交文本可能被保留或共享；请勿发送机密材料。',
+    contactEmail: '每日额度提升', contactEmailSaved: '已启用：每天 50,000 字符', contactEmailMissing: '当前每天 5,000 字符 · 填邮箱后 50,000',
+    contactEmailHint: '填写有效联系邮箱，即可使用 MyMemory 官方说明的 10 倍额度；不会使用共享 Key。',
+    setContactEmail: '添加邮箱，解锁 10 倍额度', clearContactEmail: '管理已保存邮箱',
+    onlineAllow: '允许此服务', allowService: '允许 {0}', onlineRevoke: '撤销授权',
+    onlineAllowed: '已在本机授权', onlineBlocked: '尚未授权。点击下方「允许」按钮前，不会发送任何在线文本。',
     staleBridge: '另一个 VS Code 窗口仍在运行旧版本 {0}，并为所有窗口处理翻译，因此这里选择的翻译引擎暂未生效。请重载其他窗口（Developer: Reload Window）或重启 VS Code。',
     ai: 'AI 引擎', provider: '服务商', model: '模型', chooseModel: '— 请选择模型 —', recommended: '推荐（轻量、快速）',
     otherModels: '其他模型', hiddenModel: '已在“语言模型”中隐藏', missingModel: '不可用',
@@ -85,7 +113,19 @@ const STRINGS = {
     germanDictionary: '德译中（HanDeDict）', germanIdle: '首次选中德语单词时自动下载（约 3 MB）', germanOff: '已关闭',
     dictShared: '由另一个 VS Code 窗口提供', bundled: '内置', downloaded: '已下载', custom: '自定义文件',
     download: '下载', choose: '选择文件…', useDefault: '恢复默认',
-    surfaces: '翻译范围…', allSettings: '全部设置', log: '查看日志'
+    surfaces: '翻译范围…', allSettings: '全部设置', log: '查看日志', feedback: '反馈意见',
+    releaseLine: '首发一个月，1.0 正式版来了。', releaseLineFeedback: '反馈一下',
+    fbTitle: '反馈', fbBug: '出了问题', fbIdea: '建议', fbPraise: '好用', fbOther: '其他',
+    fbPlaceholder: '选填；写几句话，或只做上面的选择也可以。',
+    fbArea: '发生在哪里？（选填）', fbAreaNone: '不确定 / 跳过',
+    fbAreas: ['划词 / 词典', '段落翻译', '全文翻译', 'Markdown / Release Notes', '内嵌浏览器 / 本地 HTML', '其他扩展', '侧边栏 / 设置', '其他'],
+    fbImage: '只附一张截图也可以：在 GitHub 打开后，直接粘贴或拖入图片即可。请先检查是否含私人信息。',
+    fbAttached: '会附上版本和配置概况，不含翻译内容、Key、路径或日志。', fbShow: '查看', fbHide: '收起',
+    fbOpen: '在 GitHub 打开', fbCopy: '复制', fbPost: '以 {0} 发布', fbPostAny: '用 GitHub 账号发布',
+    fbConfirm: '将以 {0} 在 GitHub 创建公开 Issue。', fbConfirmAny: '将用你的 GitHub 账号创建公开 Issue。',
+    fbConfirmYes: '公开发布', fbCancel: '取消', fbWorking: '处理中…',
+    fbOpened: '已在浏览器打开，确认无误后提交即可。', fbCopied: '已复制，可粘贴到新的 GitHub Issue。',
+    fbPosted: '谢谢！已发布为 #{0}。', fbView: '查看', fbNotPosted: '未发布。仍可在 GitHub 打开后提交。'
   },
   de: {
     integration: 'Integration', active: 'Aktiv', off: 'Nicht aktiviert', enable: 'Aktivieren / Reparieren', disable: 'Deaktivieren & wiederherstellen',
@@ -103,11 +143,19 @@ const STRINGS = {
     mdOn: 'Markdown-Dateien öffnen als Vorschau.', mdSet: 'Markdown als Vorschau öffnen', mdUndo: 'Wieder als Text öffnen',
     translation: 'Übersetzung', target: 'Zielsprache', pageMode: 'Seitenübersetzung zeigt', translationOnly: 'Nur Übersetzung',
     bilingual: 'Zweisprachig (Original + Übersetzung)', autoAI: 'Wörterbuchlücken automatisch mit der gewählten Engine übersetzen',
-    engine: 'Übersetzungsengine', engineAI: 'KI (Modelle / API)', engineOnline: 'Online (ohne API-Schlüssel)', engineOffline: 'Nur Offline-Wörterbuch',
-    online: 'Online-Übersetzung', sourceLanguage: 'Quellsprache', detectLanguage: 'Automatisch erkennen',
-    googleOnline: 'Google Translate (experimentell)', mymemoryOnline: 'MyMemory (5.000 Zeichen/Tag)',
-    onlineHint: 'Wörterbuchtreffer bleiben offline. Andere Texte gehen direkt an den gewählten Dienst, ohne Ausweichdienst. Keine vertraulichen Texte oder Code senden. Google ist inoffiziell und kann ausfallen. Lehnt Google Anfragen ab (häufig hinter Firmen-Proxys), zu MyMemory wechseln. MyMemory kann Texte speichern und mit Übersetzungspartnern teilen. Seitenübersetzungen können das Kontingent schnell aufbrauchen.',
-    onlineAllow: 'Diesen Dienst erlauben', onlineRevoke: 'Berechtigung widerrufen', onlineAllowed: 'Auf diesem Gerät erlaubt', onlineBlocked: 'Noch nicht erlaubt: Ohne "Diesen Dienst erlauben" wird nichts online übersetzt',
+    engine: 'Übersetzungsengine', engineAI: 'KI (Modelle / API)', engineOnline: 'Online (kostenlos, ohne Schlüssel)', engineOffline: 'Nur Offline-Wörterbuch',
+    online: 'Online-Dienst', sourceLanguage: 'Quellsprache', detectLanguage: 'Automatisch erkennen',
+    aiHordeOnline: 'AI Horde (kostenlose KI)', googleOnline: 'Google Translate (experimentell)', mymemoryOnline: 'MyMemory (Tageskontingent)',
+    onlineModel: 'KI-Modell', onlineBestModel: 'Bestes verfügbares Modell (automatisch)', refreshModels: 'Aktualisieren', onlineTokens: 'Token',
+    onlineModelHint: 'Nur aktuell verfügbare, übersetzungstaugliche Modelle wie Qwen und Gemma werden angezeigt.',
+    aiHordeHint: 'Am besten für kurze Textauswahlen. AI Horde nutzt freiwillige Worker; Warteschlangen können das Gesamtlimit von 60 Sekunden überschreiten und die Qualität langer Texte kann schwanken. Worker erhalten den Text – keine vertraulichen Inhalte senden. Es ist kein persönlicher Schlüssel nötig; bei einem Fehler wird nicht automatisch auf einen anderen Dienst gewechselt.',
+    onlineHint: 'Der Text geht direkt an Google. Der Endpunkt ist inoffiziell, kann ausfallen oder begrenzen, und Abfrage-URLs können protokolliert werden. Keine vertraulichen Texte oder Code senden.',
+    myMemoryHint: 'Die optionale Adresse wird bei jeder MyMemory-Anfrage gesendet, nur im Secret Storage gespeichert und nicht synchronisiert. Eingaben können gespeichert/geteilt werden; keine vertraulichen Inhalte.',
+    contactEmail: 'Tageskontingent erhöhen', contactEmailSaved: 'Aktiv: 50.000 Zeichen/Tag', contactEmailMissing: 'Jetzt 5.000 Zeichen/Tag · mit Adresse 50.000',
+    contactEmailHint: 'Eine gültige Kontaktadresse schaltet das dokumentierte 10×-Kontingent von MyMemory frei; kein gemeinsamer Schlüssel.',
+    setContactEmail: 'Adresse für 10×-Kontingent', clearContactEmail: 'Gespeicherte Adresse verwalten',
+    onlineAllow: 'Diesen Dienst erlauben', allowService: '{0} erlauben', onlineRevoke: 'Berechtigung widerrufen',
+    onlineAllowed: 'Auf diesem Gerät erlaubt', onlineBlocked: 'Noch nicht erlaubt. Bis zum Klick unten wird nichts online gesendet.',
     staleBridge: 'Ein anderes VS Code-Fenster führt noch die ältere Version {0} aus und übernimmt die Übersetzungen aller Fenster; die hier gewählte Engine wird daher noch nicht verwendet. Andere Fenster neu laden (Developer: Reload Window) oder VS Code neu starten.',
     ai: 'KI-Engine', provider: 'Anbieter', model: 'Modell', chooseModel: '— Modell auswählen —', recommended: 'Empfohlen (leicht & schnell)',
     otherModels: 'Weitere Modelle', hiddenModel: 'in Sprachmodelle ausgeblendet', missingModel: 'nicht verfügbar',
@@ -129,7 +177,19 @@ const STRINGS = {
     germanDictionary: 'Deutsch → Chinesisch (HanDeDict)', germanIdle: 'Wird beim ersten deutschen Wort automatisch heruntergeladen (ca. 3 MB)', germanOff: 'Aus',
     dictShared: 'Wird von einem anderen VS Code-Fenster bereitgestellt', bundled: 'mitgeliefert', downloaded: 'heruntergeladen', custom: 'eigene Datei',
     download: 'Herunterladen', choose: 'Datei auswählen…', useDefault: 'Standard verwenden',
-    surfaces: 'Wo übersetzt wird…', allSettings: 'Alle Einstellungen', log: 'Protokoll anzeigen'
+    surfaces: 'Wo übersetzt wird…', allSettings: 'Alle Einstellungen', log: 'Protokoll anzeigen', feedback: 'Feedback senden',
+    releaseLine: 'Version 1.0 ist da – einen Monat nach dem ersten Release.', releaseLineFeedback: 'Feedback geben',
+    fbTitle: 'Feedback', fbBug: 'Fehler', fbIdea: 'Idee', fbPraise: 'Gefällt mir', fbOther: 'Sonstiges',
+    fbPlaceholder: 'Optional – ein paar Worte oder nur die Auswahl oben.',
+    fbArea: 'Wo? (optional)', fbAreaNone: 'Unsicher / überspringen',
+    fbAreas: ['Auswahl / Wörterbuch', 'Absatzübersetzung', 'Seitenübersetzung', 'Markdown / Release Notes', 'Browser / lokales HTML', 'Andere Erweiterungen', 'Seitenleiste / Einrichtung', 'Sonstiges'],
+    fbImage: 'Auch nur ein Bild ist willkommen: auf GitHub öffnen und ins Issue einfügen oder ziehen. Vorher auf private Informationen prüfen.',
+    fbAttached: 'Version und Einrichtung werden angehängt – keine übersetzten Texte, Schlüssel, Pfade oder Protokolle.', fbShow: 'Anzeigen', fbHide: 'Ausblenden',
+    fbOpen: 'Auf GitHub öffnen', fbCopy: 'Kopieren', fbPost: 'Als {0} posten', fbPostAny: 'Mit GitHub-Konto posten',
+    fbConfirm: 'Dies erstellt ein öffentliches Issue auf GitHub als {0}.', fbConfirmAny: 'Dies erstellt ein öffentliches Issue mit Ihrem GitHub-Konto.',
+    fbConfirmYes: 'Öffentlich posten', fbCancel: 'Abbrechen', fbWorking: 'Wird ausgeführt…',
+    fbOpened: 'Im Browser geöffnet – dort prüfen und absenden.', fbCopied: 'Kopiert. In ein neues GitHub-Issue einfügen.',
+    fbPosted: 'Danke – als #{0} gepostet.', fbView: 'Ansehen', fbNotPosted: 'Nicht gepostet. Sie können es weiterhin auf GitHub öffnen.'
   }
 };
 
@@ -194,6 +254,10 @@ class SettingsPanel {
         try { this.post({ type: 'models', models: await this.api.listModels() }); }
         catch (error) { this.post({ type: 'models', error: error instanceof Error ? error.message : String(error) }); }
         return undefined;
+      case 'refreshOnlineModels':
+        try { this.post({ type: 'onlineModels', models: await this.api.refreshOnlineModels() }); }
+        catch (error) { this.post({ type: 'onlineModels', error: error instanceof Error ? error.message : String(error) }); }
+        return undefined;
       case 'benchmark': try { await this.api.benchmark(); } finally { this.refresh(); } return undefined;
       case 'pickDotIcon': {
         const picked = await this.api.pickDotIcon();
@@ -203,6 +267,15 @@ class SettingsPanel {
       case 'setDotIcon': await this.api.setDotIcon(message.data, message.name); return this.refresh();
       case 'removeDotIcon': await this.api.removeDotIcon(); return this.refresh();
       case 'resetDot': await this.api.resetDot(); return this.refresh();
+      case 'dismissReleaseLine': await this.api.dismissReleaseLine(); return this.refresh();
+      case 'feedbackInfo': this.post({ type: 'feedbackInfo', ...await this.api.feedbackInfo() }); return undefined;
+      case 'feedback': {
+        const action = ['open', 'copy', 'post'].includes(message.action) ? message.action : undefined;
+        if (!action) return undefined;
+        try { this.post({ type: 'feedbackDone', action, ...await this.api.sendFeedback(action, String(message.kind || ''), String(message.text || ''), String(message.area || '')) }); }
+        catch (error) { this.post({ type: 'feedbackDone', action, ok: false, error: error instanceof Error ? error.message : String(error) }); }
+        return undefined;
+      }
       default: return undefined;
     }
   }
@@ -296,6 +369,12 @@ class SettingsPanel {
   .card { margin-top: 10px; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.25));
     background: var(--vscode-textBlockQuote-background, rgba(128,128,128,.08)); }
   .card .buttons { margin-top: 6px; }
+  .quota { margin-top: 10px; padding: 8px 10px; border-radius: 4px; border: 1px solid var(--vscode-textLink-foreground, rgba(77,170,252,.65));
+    background: color-mix(in srgb, var(--vscode-textLink-foreground, #4daafc) 8%, transparent); }
+  .quota-title { font-weight: 600; }
+  .quota-value { margin-top: 3px; font-size: 14px; font-weight: 600; }
+  .quota-value.ok { color: var(--vscode-charts-green, var(--vscode-foreground)); }
+  .quota button { width: 100%; margin-top: 8px; }
   .ok::before { content: '✓ '; color: var(--vscode-testing-iconPassed, #73c991); }
   .flash { animation: flash 1.6s ease-out; }
   @keyframes flash { 0%, 40% { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 2px; } }
@@ -309,9 +388,30 @@ class SettingsPanel {
   ul.vocab.expanded { max-height: 360px; overflow-y: auto; padding-right: 2px; }
   .vocabfoot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
   .vocabfoot a[hidden] { display: none; }
+  /* Release line: one quiet sentence, not an alert. */
+  .note { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; padding: 3px 0 3px 8px; font-size: 12px;
+    border-left: 2px solid var(--vscode-textLink-foreground, #4daafc); }
+  .note span { flex: 1; opacity: .85; }
+  .note button.icon { opacity: .6; }
+  .note button.icon:hover { opacity: 1; background: transparent; }
+  /* Feedback: choice chips, a plain text field and a disclosed attachment. */
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
+  button.chip { padding: 1px 9px; border-radius: 10px; font-size: 12px; color: inherit; background: transparent;
+    border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.35)); }
+  button.chip:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,.12)); }
+  button.chip[aria-checked=true] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-color: transparent; }
+  textarea { box-sizing: border-box; width: 100%; min-height: 54px; padding: 4px 6px; resize: vertical; font: inherit;
+    color: var(--vscode-input-foreground); background: var(--vscode-input-background);
+    border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, transparent)); border-radius: 2px; }
+  textarea:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  textarea::placeholder { color: var(--vscode-input-placeholderForeground); }
+  pre.diag { max-height: 140px; overflow: auto; margin: 4px 0 0; padding: 6px 8px; border-radius: 3px; font: 11px var(--vscode-editor-font-family, monospace);
+    background: var(--vscode-textCodeBlock-background, rgba(128,128,128,.1)); white-space: pre-wrap; }
+  .confirm { margin-top: 8px; font-size: 12px; }
 </style></head><body>
 <div class="banner" id="banner" role="alert" hidden><span id="bannerText"></span><button class="icon" id="bannerClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <div class="card error" id="staleCard" role="alert" hidden></div>
+<div class="note" id="releaseLine" hidden><span>${s.releaseLine} <a id="releaseFeedback">${s.releaseLineFeedback}</a></span><button class="icon" id="releaseClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <details class="sec" data-sec="integration" open>
   <summary>${s.integration}</summary>
   <div class="status"><span class="dot" id="intDot"></span><span id="intText"></span></div>
@@ -369,12 +469,26 @@ class SettingsPanel {
   <select id="translationEngine" data-key="translation.engine"><option value="ai">${s.engineAI}</option><option value="online">${s.engineOnline}</option><option value="offline">${s.engineOffline}</option></select>
   <div class="card" id="onlineSection" hidden>
     <label class="row" for="onlineProvider">${s.online}</label>
-    <select id="onlineProvider" data-key="online.provider"><option value="google">${s.googleOnline}</option><option value="mymemory">${s.mymemoryOnline}</option></select>
-    <label class="row" for="onlineSourceLanguage">${s.sourceLanguage}</label><select id="onlineSourceLanguage" data-key="online.sourceLanguage"></select>
+    <select id="onlineProvider" data-key="online.provider"><option value="google">${s.googleOnline}</option><option value="mymemory">${s.mymemoryOnline}</option><option value="aihorde">${s.aiHordeOnline}</option></select>
+    <div id="onlineModelBox" hidden>
+      <label class="row" for="onlineModelId">${s.onlineModel}</label>
+      <div class="inline"><select id="onlineModelId" data-key="online.modelId"></select><button id="refreshOnlineModels">${s.refreshModels}</button></div>
+      <div class="muted">${s.onlineModelHint}</div>
+      <div class="muted error" id="onlineModelsError" hidden></div>
+    </div>
+    <div id="onlineSourceBox">
+      <label class="row" for="onlineSourceLanguage">${s.sourceLanguage}</label><select id="onlineSourceLanguage" data-key="online.sourceLanguage"></select>
+    </div>
+    <div class="quota" id="myMemoryEmailBox" hidden>
+      <div class="quota-title">${s.contactEmail}</div>
+      <div class="quota-value" id="myMemoryEmailState"></div>
+      <div class="muted" id="myMemoryEmailHint">${s.contactEmailHint}</div>
+      <button data-command="translateAnywhere.setMyMemoryEmail" id="setMyMemoryEmail"></button>
+    </div>
+    <div class="muted" id="onlineHint"></div>
     <div class="muted" id="onlinePermission"></div>
     <div class="buttons"><button class="primary" id="onlineAllow" data-command="translateAnywhere.authorizeOnline">${s.onlineAllow}</button>
       <button id="onlineRevoke" data-command="translateAnywhere.revokeOnline" hidden>${s.onlineRevoke}</button></div>
-    <div class="muted">${s.onlineHint}</div>
   </div>
   <label class="row" for="targetLanguage">${s.target}</label><select id="targetLanguage" data-key="targetLanguage"></select>
   <label class="row" for="fullPageMode">${s.pageMode}</label>
@@ -426,6 +540,22 @@ class SettingsPanel {
     <div class="buttons"><button id="deDownload" data-command="translateAnywhere.downloadGermanDictionary">${s.download}</button></div>
   </div>
 </details>
+<details class="sec" data-sec="feedback" id="feedbackSec">
+  <summary>${s.fbTitle}</summary>
+  <div class="chips" role="radiogroup" aria-label="${s.fbTitle}">
+    <button class="chip" role="radio" data-kind="bug" aria-checked="true">${s.fbBug}</button><button class="chip" role="radio" data-kind="idea" aria-checked="false">${s.fbIdea}</button><button class="chip" role="radio" data-kind="praise" aria-checked="false">${s.fbPraise}</button><button class="chip" role="radio" data-kind="other" aria-checked="false">${s.fbOther}</button>
+  </div>
+  <label for="fbArea">${s.fbArea}</label>
+  <select id="fbArea"><option value="">${s.fbAreaNone}</option>${['selection', 'paragraph', 'fullPage', 'markdown', 'browser', 'extensions', 'sidebar', 'other'].map((id, i) => `<option value="${id}">${s.fbAreas[i]}</option>`).join('')}</select>
+  <textarea id="feedbackText" maxlength="4000" placeholder="${s.fbPlaceholder}" aria-label="${s.fbTitle}"></textarea>
+  <div class="muted">${s.fbImage}</div>
+  <div class="muted">${s.fbAttached} <a id="fbDiagToggle" role="button" tabindex="0" aria-controls="fbDiag" aria-expanded="false">${s.fbShow}</a></div>
+  <pre class="diag" id="fbDiag" hidden></pre>
+  <div class="buttons" id="fbButtons"><button class="primary" id="fbOpen">${s.fbOpen}</button><button id="fbCopy">${s.fbCopy}</button><button id="fbPost" hidden></button></div>
+  <div class="confirm" id="fbConfirm" hidden><span id="fbConfirmText"></span>
+    <div class="buttons"><button class="primary" id="fbConfirmYes">${s.fbConfirmYes}</button><button id="fbConfirmNo">${s.fbCancel}</button></div></div>
+  <div class="muted" id="fbStatus" role="status" aria-live="polite"></div>
+</details>
 <footer><a data-command="translateAnywhere.openSurfaceSettings">${s.surfaces}</a><a data-command="translateAnywhere.openSettings">${s.allSettings}</a><a data-command="translateAnywhere.showLog">${s.log}</a><span class="muted end" id="version"></span></footer>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
@@ -440,6 +570,22 @@ function fill(select, items, value) {
 }
 const seconds = ms => (ms / 1000).toFixed(1) + 's';
 const measured = m => m.timing && m.timing.status === 'ok';
+function fillOnlineModels(s) {
+  const nodes = [option('', S.onlineBestModel)];
+  for (const model of s.onlineModels || []) {
+    const label = model.id + (model.maxTokens ? ' · ' + model.maxTokens.toLocaleString() + ' ' + S.onlineTokens : '');
+    nodes.push(option(model.id, label));
+  }
+  if (s.onlineModelId && !(s.onlineModels || []).some(model => model.id === s.onlineModelId)) {
+    const missing = option(s.onlineModelId, s.onlineModelId + ' · ' + S.missingModel);
+    missing.disabled = true;
+    nodes.push(missing);
+  }
+  $('onlineModelId').replaceChildren(...nodes);
+  $('onlineModelId').value = s.onlineModelId || '';
+  $('onlineModelsError').textContent = s.onlineModelsError || '';
+  $('onlineModelsError').hidden = !s.onlineModelsError;
+}
 // Recommended models, then the rest. Without a choice a disabled placeholder is shown instead of guessing.
 function fillModels(s) {
   const label = m => {
@@ -546,6 +692,7 @@ function renderVocabulary(s) {
 }
 function render() {
   const s = state;
+  $('releaseLine').hidden = !s.releaseLine;
   $('intDot').classList.toggle('on', s.integration.enabled);
   $('intText').textContent = s.integration.enabled ? S.active : S.off;
   $('intDetail').textContent = s.integration.enabled ? s.integration.status : '';
@@ -565,11 +712,24 @@ function render() {
   $('autoAI').disabled = engine === 'offline';
   $('onlineSection').hidden = engine !== 'online';
   $('aiSection').hidden = engine !== 'ai';
-  $('onlineProvider').value = s.onlineProvider || 'google';
+  const onlineProvider = s.onlineProvider || 'google';
+  $('onlineProvider').value = onlineProvider;
+  $('onlineModelBox').hidden = onlineProvider !== 'aihorde';
+  $('onlineSourceBox').hidden = onlineProvider === 'aihorde';
+  $('myMemoryEmailBox').hidden = onlineProvider !== 'mymemory';
+  if (onlineProvider === 'aihorde') fillOnlineModels(s);
   fill($('onlineSourceLanguage'), [['auto', S.detectLanguage], ...s.languages.map(l => [l.code, l.label])], s.onlineSourceLanguage || 'auto');
+  $('onlineHint').textContent = onlineProvider === 'aihorde' ? S.aiHordeHint : onlineProvider === 'mymemory' ? S.myMemoryHint : S.onlineHint;
+  if (onlineProvider === 'mymemory') {
+    $('myMemoryEmailState').textContent = s.hasMyMemoryEmail ? S.contactEmailSaved : S.contactEmailMissing;
+    $('myMemoryEmailState').classList.toggle('ok', !!s.hasMyMemoryEmail);
+    $('myMemoryEmailHint').hidden = !!s.hasMyMemoryEmail;
+    $('setMyMemoryEmail').textContent = s.hasMyMemoryEmail ? S.clearContactEmail : S.setContactEmail;
+  }
   $('onlinePermission').textContent = s.onlineAuthorized ? S.onlineAllowed : S.onlineBlocked;
   $('onlinePermission').classList.toggle('ok', !!s.onlineAuthorized);
   $('onlinePermission').classList.toggle('error', !s.onlineAuthorized);
+  $('onlineAllow').textContent = fmt(S.allowService, { aihorde: 'AI Horde', google: 'Google', mymemory: 'MyMemory' }[onlineProvider]);
   $('staleCard').hidden = !s.staleBridge;
   $('staleCard').textContent = s.staleBridge ? fmt(S.staleBridge, s.staleBridge) : '';
   $('onlineAllow').hidden = !!s.onlineAuthorized;
@@ -766,10 +926,63 @@ for (const id of ['vocabToggle', 'vocabMore']) {
   });
 }
 $('bannerClose').addEventListener('click', () => { $('banner').hidden = true; });
+$('releaseClose').addEventListener('click', () => { $('releaseLine').hidden = true; vscode.postMessage({ type: 'dismissReleaseLine' }); });
+$('releaseFeedback').addEventListener('click', () => focusTarget('feedbackText'));
+// Feedback: details load only when the section is opened; nothing leaves VS Code without a click.
+let feedbackKind = 'bug';
+let feedbackAccount = '';
+let feedbackUrl = '';
+const feedbackBusy = busy => { for (const id of ['fbOpen', 'fbCopy', 'fbPost', 'fbConfirmYes']) $(id).disabled = busy; };
+function feedbackStatus(text, link) {
+  feedbackUrl = link || '';
+  $('fbStatus').textContent = text;
+  if (link) {
+    const view = document.createElement('a');
+    view.textContent = S.fbView;
+    view.addEventListener('click', () => vscode.postMessage({ type: 'external', url: feedbackUrl }));
+    $('fbStatus').append(' ', view);
+  }
+}
+function sendFeedback(action) {
+  feedbackBusy(true);
+  feedbackStatus(S.fbWorking);
+  vscode.postMessage({ type: 'feedback', action, kind: feedbackKind, area: $('fbArea').value, text: $('feedbackText').value });
+}
+$('feedbackSec').addEventListener('toggle', () => { if ($('feedbackSec').open) vscode.postMessage({ type: 'feedbackInfo' }); });
+for (const chip of document.querySelectorAll('[data-kind]')) {
+  chip.addEventListener('click', () => {
+    feedbackKind = chip.dataset.kind;
+    for (const other of document.querySelectorAll('[data-kind]')) other.setAttribute('aria-checked', String(other === chip));
+  });
+}
+function toggleDiag() {
+  const open = $('fbDiag').hidden;
+  $('fbDiag').hidden = !open;
+  $('fbDiagToggle').textContent = open ? S.fbHide : S.fbShow;
+  $('fbDiagToggle').setAttribute('aria-expanded', String(open));
+}
+$('fbDiagToggle').addEventListener('click', toggleDiag);
+$('fbDiagToggle').addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleDiag(); } });
+$('fbOpen').addEventListener('click', () => sendFeedback('open'));
+$('fbCopy').addEventListener('click', () => sendFeedback('copy'));
+$('fbPost').addEventListener('click', () => {
+  $('fbConfirmText').textContent = feedbackAccount === '*' ? S.fbConfirmAny : fmt(S.fbConfirm, feedbackAccount);
+  $('fbButtons').hidden = true;
+  $('fbConfirm').hidden = false;
+  $('fbConfirmNo').focus();
+});
+const closeConfirm = () => { $('fbConfirm').hidden = true; $('fbButtons').hidden = false; };
+$('fbConfirmNo').addEventListener('click', closeConfirm);
+$('fbConfirmYes').addEventListener('click', () => { closeConfirm(); sendFeedback('post'); });
 $('keyLink').addEventListener('click', () => vscode.postMessage({ type: 'external', url: $('keyLink').dataset.url }));
 $('speedBtn').addEventListener('click', () => {
   $('speedBtn').disabled = true;
   vscode.postMessage({ type: 'benchmark' });
+});
+$('refreshOnlineModels').addEventListener('click', () => {
+  $('refreshOnlineModels').disabled = true;
+  $('refreshOnlineModels').textContent = S.fetching;
+  vscode.postMessage({ type: 'refreshOnlineModels' });
 });
 $('fetchBtn').addEventListener('click', () => {
   $('fetchBtn').disabled = true;
@@ -803,12 +1016,37 @@ window.addEventListener('message', ({ data }) => {
   }
   if (data.type === 'error') { $('bannerText').textContent = data.message; $('banner').hidden = false; }
   if (data.type === 'resizeIcon') resizeIcon(data.data, data.name);
+  if (data.type === 'feedbackInfo') {
+    $('fbDiag').textContent = data.diagnostics;
+    feedbackAccount = data.account || '';
+    $('fbPost').hidden = !feedbackAccount;
+    $('fbPost').textContent = feedbackAccount === '*' ? S.fbPostAny : fmt(S.fbPost, feedbackAccount);
+  }
+  if (data.type === 'feedbackDone') {
+    feedbackBusy(false);
+    if (data.error) feedbackStatus(data.error);
+    else if (!data.ok) feedbackStatus(data.cancelled ? S.fbNotPosted : '');
+    else if (data.action === 'post') { feedbackStatus(fmt(S.fbPosted, data.number), data.url); $('feedbackText').value = ''; }
+    else feedbackStatus(data.action === 'copy' ? S.fbCopied : S.fbOpened);
+  }
   if (data.type === 'models') {
     $('fetchBtn').disabled = false;
     $('fetchBtn').textContent = S.fetch;
     if (data.error) { $('aiError').textContent = data.error; $('aiError').hidden = false; return; }
     $('modelList').replaceChildren(...data.models.map(m => option(m, m)));
     $('apiModel').focus();
+  }
+  if (data.type === 'onlineModels') {
+    $('refreshOnlineModels').disabled = false;
+    $('refreshOnlineModels').textContent = S.refreshModels;
+    if (data.error) {
+      state.onlineModelsError = data.error;
+      fillOnlineModels(state);
+      return;
+    }
+    state.onlineModels = data.models;
+    state.onlineModelsError = '';
+    fillOnlineModels(state);
   }
 });
 vscode.postMessage({ type: 'ready' });

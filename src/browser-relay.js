@@ -157,12 +157,12 @@ function installBrowserRelay(root, config, pageRuntime) {
       const requestBinding = ${JSON.stringify(state.requestBinding)};
       const replyBinding = ${JSON.stringify(state.replyBinding)};
       const relayOwner = ${JSON.stringify(state.owner)};
+      if (globalThis.__imtRelayOwner === relayOwner) return;
       const root = document.documentElement;
       if (root.dataset.imtRelayOwner !== relayOwner) {
         for (const element of document.querySelectorAll('.imt-dot,.imt-panel,.imt-toast')) element.remove();
         root.dataset.imtRelayOwner = relayOwner;
       }
-      if (globalThis.__imtRelayOwner === relayOwner) return;
       globalThis.__imtRelayOwner = relayOwner;
       const requests = new Map();
       let sequence = 0;
@@ -448,7 +448,8 @@ function installBrowserRelay(root, config, pageRuntime) {
   }
 
   function start(next) {
-    if (disposed || !next?.cdp || !next?.browsers || services === next) return;
+    if (disposed || !next?.cdp || !next?.browsers ||
+        (services?.cdp === next.cdp && services?.browsers === next.browsers)) return;
     services = next;
     for (const state of [...instances.values()]) void destroy(state);
     instances.clear();

@@ -19,15 +19,17 @@ jobs:
         with:
           node-version: 22
       - run: node tools/package.js
+      - run: node tools/release-notes.js > "$RUNNER_TEMP/release-notes.md"
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         # Re-runs upload into the existing release instead of failing.
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
             gh release upload "$GITHUB_REF_NAME" dist/*.vsix --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.vsix --title "$GITHUB_REF_NAME" --notes "See [CHANGELOG.md](CHANGELOG.md). Install the VSIX matching your platform; the *offline* package works on every platform and bundles the dictionaries."
+            gh release create "$GITHUB_REF_NAME" dist/*.vsix --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
       - name: Publish to the Visual Studio Marketplace
         # --oidc (Trusted Publishing) needs vsce 4.1+.

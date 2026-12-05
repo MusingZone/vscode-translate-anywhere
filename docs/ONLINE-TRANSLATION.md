@@ -1,87 +1,131 @@
-# Token-free online translation (0.7.0)
+# Free online translation services
 
-Existing installations keep the AI engine until the user explicitly changes it.
+Checked on 2026-12-05. Existing installations keep the AI engine until the user explicitly changes it.
 
-## Research and decision
+## Decision: one free AI service, not a private-service imitation
 
-Checked on 2026-11-10. "Free tier" does not necessarily mean "no credentials".
+The Immersive Translate picker is useful as a UX reference, but its Free Translation Service is not a public third-party API:
+
+- Its release repository says the extension is not open source and does not contain its source code.
+- Its service documentation lists providers users configure themselves, while its membership agreement says the real-time model catalog is shown inside the product and may change.
+- The membership agreement limits service use to the purchasing account holder and personal non-commercial use; it does not grant redistribution, shared-key or batch-integration rights.
+
+Translate Anywhere therefore does not extract its extension endpoint, token, login state or account quota. It uses the organic parts of that experience—service selection, a short live model list, automatic best-available selection and explicit data handling—with public services intended for integrations.
+
+## Selected services
 
 | Service | Credentials / limits | Decision |
 | --- | --- | --- |
-| Google Cloud Translation | Official API requires project credentials or an API key; not a zero-configuration anonymous service. | Keep separate from the experimental website endpoint. |
-| Microsoft Azure Translator | Official API requires a resource key, token or Entra authentication. | Not a token-free choice. |
-| DeepL API Free | Requires an API key even on its free plan. | Not a token-free choice. |
-| Youdao text translation | Official documentation requires an application ID and secret, plus a signed request. | Trial credit is not an anonymous API; do not extract website signatures. |
-| LibreTranslate | Self-hosting is free; the professionally hosted service requires a paid key. Public third-party instances have independent limits and availability. | Do not hard-code an unknown community server or deploy a user-funded backend. |
-| MyMemory | Documented anonymous API; 5,000 characters/day; 500 UTF-8 bytes/request. The source can be `Autodetect` (verified live; the response reports `detectedLanguage`). | Implement, with clear quota and retention warnings. |
-| Google Translate website endpoint | The `translate.googleapis.com/translate_a/single?client=gtx` endpoint answered anonymous test requests. This is **not** the supported Google Cloud Translation API. No published quota, availability commitment or integration permission was established by this investigation. | Implement as **experimental**, explicitly selected and separately authorized. Its technical availability must not be interpreted as a guarantee or endorsement; it may stop working at any time. |
+| [AI Horde](https://raw.githubusercontent.com/Haidra-Org/AI-Horde/main/README.md) | Public OpenAI-compatible text API; anonymous key `0000000000`; lowest-priority community queue; worker/model availability varies | **Implement.** Free hosted AI translation without a personal API key. Only a short filtered set of translation-suited model families is offered. |
+| Google Translate website endpoint | Anonymous unofficial endpoint; no published quota, availability commitment or supported integration contract | Keep as **experimental** for compatibility. It is never used as an automatic fallback for another service. |
+| [MyMemory](https://mymemory.translated.net/doc/spec.php) | Documented anonymous API; 5,000 chars/day; 50,000 chars/day when a valid contact email is sent; 500 UTF-8 bytes/request | Keep and strengthen it with an optional, privately stored contact email. Its retention/sharing policy still applies. |
 
-No scraping of login sessions, API-key sharing, token acquisition, CAPTCHA bypass, proxy rotation or quota evasion is used. Service errors never cause silent fallback to another company or AI.
+### AI Horde data path
 
-### Sources
+AI Horde is a distributed service. The Horde queues a request, assigns it to a volunteer worker and returns the response through its public [OpenAI-compatible endpoint](https://haidra-org.github.io/AI-Horde/how-to/add_chat_to_a_frontend/). Its own documentation says an anonymous request uses the public sentinel key and may be restricted under load. The [prompt-provenance reference](https://raw.githubusercontent.com/Haidra-Org/AI-Horde/main/docs/reference/prompt_provenance.md) confirms that workers receive the request messages.
 
-- [Google Cloud Translation authentication](https://cloud.google.com/translate/docs/authentication)
-- [Azure Translator authentication](https://learn.microsoft.com/en-us/azure/ai-services/translator/text-translation/reference/authentication)
-- [DeepL authentication](https://developers.deepl.com/docs/getting-started/auth)
-- [Youdao text translation API and required credentials](https://ai.youdao.com/DOCSIRMA/html/trans/api/wbfy/index.html)
-- [LibreTranslate documentation and hosting distinction](https://docs.libretranslate.com/)
-- [MyMemory API specification](https://mymemory.translated.net/doc/spec.php)
-- [MyMemory usage limits](https://mymemory.translated.net/doc/usagelimits.php)
-- [MyMemory terms and privacy policy](https://mymemory.translated.net/terms-and-conditions)
-- [Google terms](https://policies.google.com/terms) and [privacy policy](https://policies.google.com/privacy)
+This extension:
 
-MyMemory's usage page mixes "words" and "characters"; this extension quotes its explicit anonymous **5,000 chars/day** allowance rather than assuming a larger quota. Its terms permit automated API use but prohibit quota circumvention and translating multiple paragraphs in a single request. Segmentation respects paragraph boundaries and the 500-byte limit. The actual allowance is controlled by the service; shared egress IPs can affect availability.
+- sends only the selected source text and the translation instructions;
+- never reads or sends a VS Code language model, Copilot account, HTTP-provider API key, cookie or login token;
+- does not send link targets, setting IDs or dictionary/API credentials;
+- identifies itself with `X-Title: Translate Anywhere`;
+- streams the result when the service returns server-sent events;
+- keeps the model list in memory for 60 seconds and the translation cache in memory for up to 300 entries;
+- never silently changes to Google, MyMemory or a personal AI model when a request fails.
 
-Baidu's documentation URLs returned only a client-rendered navigation shell during this check; Tencent's attempted reference redirected to an overview or returned 404. Their current authentication/quotas were therefore not established from those responses, and neither is presented as a verified token-free option.
+The volunteer-worker design is the important privacy trade-off: **AI Horde is unsuitable for confidential material, source code or credentials.** The sidebar shows a short disclosure next to the explicit Allow button before access is granted; changing a setting never opens a modal consent dialog.
+
+### Dynamic AI model picker
+
+The sidebar reads `GET https://oai.aihorde.net/v1/models` without waiting for it: it shows the last result and offers **Refresh**. It keeps:
+
+- Qwen, Gemma, GLM, DeepSeek and Mistral models, which are instruction-tuned and multilingual;
+- except uncensored, abliterated, role-play, NSFW and debug variants;
+- whose workers accept the requested 1,024 output tokens. Tiny models (0.6B–2B) advertise only a few hundred and drop out.
+
+Models with larger output limits are listed first. The default is **Best available model (automatic)**: a request offers the first five and AI Horde chooses whichever has an eligible worker. A user can instead pin one listed model. If no worker serves it any more, translation fails with AI Horde's error instead of switching to an unrelated model.
+
+## Candidates checked and not added
+
+| Candidate | Finding on 2026-12-05 | Decision |
+| --- | --- | --- |
+| Immersive Translate hosted free models | No public endpoint, SDK or third-party reuse grant; catalog/account behavior is application-internal | Do not extract or proxy it. |
+| Pollinations Classic | Public no-signup text API, but free use is one request at least 45 seconds apart and 100/day | Too slow for interactive and page translation. |
+| Lingva public instances | The documented REST API exists, but all eight listed instances (including the official domain) returned 403/404/502/503/504 or a TLS failure from this environment | Excluded as an unreliable copy of the Google path with another operator in the data flow. |
+| LibreTranslate public mirrors | Official docs list two keyless community mirrors; both returned 403 from the tested network. The managed service requires a key | Excluded from the default list. Self-hosting remains appropriate as a local/private deployment, not a guaranteed public service. |
+| Apertium | The official public API answered in 1.4 seconds, but its live pair list has no Chinese target and narrow coverage for the extension's 20-language interface | Not useful enough for the default audience. |
+| Hugging Face Inference Providers | Current docs require a Hugging Face token and pay-go/included-credit billing | Already covered by the user's AI/API engine, not a personal-key-free Online service. |
+| OpenRouter `:free`, DeepL API Free | Free models/allowances exist, but an account and API key are required | Already covered by the AI/API engine; not a token-free Online service. |
+
+MyMemory and AI Horde are therefore the documented high-value additions: one mature traditional service with a larger official anonymous allowance, and one genuinely free hosted AI service.
 
 ## How to use it
 
-1. After updating, reload the VS Code window you are using. The authenticated shared bridge stays with one stable owner and hands over only to a newer extension version, so switching focus does not change the provider or interrupt queued work. If an owner is too old to support handover, this version shows a warning and the required recovery step. For integrated-browser pages, reload the affected page first; a full VS Code restart is not normally required.
-2. Open Translate Anywhere → **Translation engine** → **Online (no API key)**. The permission dialog for the selected service opens immediately.
-3. Choose **Google Translate (experimental)**, or **MyMemory**. Source language defaults to automatic detection for both. Switching to a service that is not allowed yet asks again.
-4. Read the disclosure and confirm (or click **Allow this service** directly under the engine picker later). Permission is separate for each service, local to the VS Code profile, and is not enabled by changing or syncing settings.
-5. Try a public sample sentence, **Alt+Z** for a paragraph, and **Alt+W** for a page. Dictionary hits remain offline. The popup button and source attribution follow the selected engine.
-6. Use **Revoke permission** to cancel active/queued online work and clear the online cache. Text already sent cannot be recalled.
-7. Select **AI** to return to the existing model/API configuration, or **Offline dictionary only** to disable online/AI translation of dictionary misses and paragraphs.
-
-Do not send confidential workplace text, source code, credentials or other sensitive material. Online requests contain source text in HTTPS query parameters, which can be retained in service/proxy logs. MyMemory states that submitted segments may be retained long-term and shared with translation partners. Selecting an engine is not an organizational approval to transmit data.
-
-The existing `ai.autoTranslate` setting is retained for compatibility but now controls automatic dictionary-miss translation with the selected engine. Paragraph/page shortcuts remain explicit user actions. Online permission covers those automatic and shortcut-driven requests; no network translation occurs on selection alone.
+1. Open **Translate Anywhere → Translation → Online**.
+2. Choose a service (listed in this order; Google stays the default for compatibility with earlier versions):
+   - **Google Translate (experimental)** for the existing unofficial direct endpoint. It is often unreachable in mainland China and behind some corporate proxies; use MyMemory or AI Horde there.
+   - **MyMemory** for the documented traditional API. The optional **Contact email** button raises its documented daily allowance; the address is kept in VS Code Secret Storage and is not synced.
+   - **AI Horde (free community AI)** for short, non-confidential selections. Select **Best available** or pin an active model. **Not recommended for full-page translation:** volunteer-worker queues can be long, the 60-second limit includes queue wait, and long-paragraph quality varies.
+3. Read the short service-specific disclosure in the sidebar and click the explicit **Allow <service>** button. Switching the engine or service is non-modal and grants nothing. Permission is separate for each service and local to the VS Code profile.
+4. Use a public sample sentence first. For full-page translation, prefer a reachable Google/MyMemory service or your chosen AI provider rather than AI Horde. Do not send confidential workplace text, source code or credentials to public services.
+5. **Revoke permission** cancels active/queued Online work and clears its memory-only translation cache. Text already sent cannot be recalled.
 
 ## Runtime guarantees and limitations
 
-- Fixed HTTPS service endpoints, no credentials/cookies, no redirects and no extension-owned relay.
-- Case-sensitive memory-only cache, isolated by service/source/target; up to 300 results.
-- Two active online translations, up to 24 queued, abortable queue, 30-second total timeout including queue wait. Google HTTP 429/503 responses are retried at most twice for the same request (0.4 s, then 1.2 s). All waits share one 3-second budget per request segment; a Retry-After longer than the remaining budget is honoured by giving up rather than retrying early. This all happens within the 30-second timeout; other failures are not retried and nothing ever falls back to another service. Behind shared corporate proxies Google intermittently answers 429 "unusual traffic" for some egress nodes; if it persists, switch to MyMemory.
-- UTF-8-safe splitting (MyMemory: 500 bytes; experimental Google: conservative 1,000 bytes), preserving source whitespace and paragraph boundaries without truncating input.
-- With **auto**, Google detects the source itself and MyMemory receives its documented `Autodetect` source; choose an explicit source language if detection guesses wrong.
-- HTTP errors, quota exhaustion, invalid JSON, changed response shapes and empty translations are errors, never displayed as successful translations.
-- Service-provided strings are rendered as text, not HTML.
-- Changing engine, source, service or target cancels online jobs, clears the online cache and restores existing page translations. Revocation is forwarded over the authenticated local bridge when another window owns the requests. That route can only revoke, never grant permission. Revocation cannot remove already-transmitted text.
-- Translation quality, terminology preservation and availability are not guaranteed. Unlike the AI prompt, these engines cannot be instructed to preserve identifiers.
+- Fixed HTTPS endpoints, no cookies, no redirects and no extension-owned relay or backend.
+- AI Horde uses the service's documented public anonymous key, not a shared private secret and not a user key.
+- No silent fallback between AI Horde, Google, MyMemory or the personal AI engine.
+- Each service requires separate local consent. Syncing settings never grants it.
+- AI Horde has a 60-second total timeout including queue wait; Google/MyMemory retain the 30-second limit. Both the sidebar disclosure and the AI Horde timeout error explain the queue limitation and recommend short selections instead of full-page translation. The extension does not silently extend the timeout.
+- Two active Online translations, up to 24 queued. Engine, service, model, source, target or permission changes cancel work and clear translation results.
+- MyMemory still splits at paragraph boundaries and 500 UTF-8 bytes. A configured contact email is attached as the documented `de` parameter.
+- AI Horde translates the whole text in one request, so paragraphs keep their context. It uses the AI engine's prompts plus an explicit no-JSON instruction. The response is received as a stream but shown only after it is complete and checked: it must contain text and is bounded to 6,000 characters. Workers vary, so leaked `</think>` reasoning is removed and double-encoded UTF-8 is repaired when it decodes cleanly. A complete `{"text":"…"}` object (optionally fenced as JSON) is unwrapped before echo checks; malformed or other JSON objects are retried, not rendered as translation. Replies that only echo instructions, return a whole sentence untranslated or copy placeholder tag names instead of numbered tags are also retried before an error is shown.
+- Service output is rendered as text, never HTML.
+- Community model quality, worker availability, quota and latency are not guaranteed. A free hosted service is not equivalent to a contractual SLA.
 
 ## Verification
 
-Six synthetic, nonconfidential translations passed on this machine through its configured network proxy:
+Synthetic, non-confidential live checks on this machine:
 
-| Service | English → Chinese | German → Chinese | English → German |
-| --- | --- | --- | --- |
-| Google (experimental) | 1,422 ms | 1,243 ms | 506 ms |
-| MyMemory | 1,906 ms | 890 ms | 1,059 ms |
+| Service | Input path | Result |
+| --- | --- | --- |
+| AI Horde | OpenAI-compatible model list + streaming `Qwen/Qwen4-35B-A3B` | 6.46 s; preserved `src/models.ts`, `parseStoredModels` and `npm test` correctly in Chinese. |
+| AI Horde | Earlier non-streaming diagnostic | 4.7–5.7 s for two short technical translations. |
+| AI Horde | 1.0.0 path: automatic model set, then three pinned `Qwen/Qwen4-35B-A3B` requests | 3.6–21 s including queue wait; all correct. Raw samples showed the worker quirks handled above, plus `429` "2 per 1 second", which the existing backoff retries. |
+| Apertium | English → Spanish | 200 response in 1.4 s, but unsuitable for the extension's Chinese-focused defaults. |
+| Lingva | Nine documented/known instances | 403/404/502/503/504/TLS failure; rejected as a built-in service. |
+| LibreTranslate mirrors | Two officially listed keyless mirrors | 403; rejected as a built-in service. |
 
-These are single observations, not a benchmark, accuracy rating or availability promise. Example input: “This update makes search results appear faster.” Google returned “此更新使搜索结果显示得更快。” and MyMemory returned “此更新可加快搜索结果的显示速度。” No repository/private content was sent.
-
-Plain Node `fetch` on this machine initially ignored proxy environment variables and timed out. The live smoke test used Node 26's `--use-env-proxy`; TLS verification was not disabled. Both services were afterwards confirmed from an actual VS Code extension host through the same proxy, including a 12-paragraph full-page translation with Google.
-
-Reproducible offline checks:
+Automated checks do not contact translation services:
 
 ```powershell
-npm test
+npm.cmd test
 python tools\panel-test.py
 python tools\panel-test.py --zh
 python tools\panel-test.py --de
 python tools\ui-dom-test.py
+node tools\privacy-audit.js --source-only
 node tools\package.js
 ```
 
-Node tests use mocked responses and never contact translation services. Headless UI tests use a mocked bridge and the installed Chrome, without opening a new VS Code window or touching the everyday browser profile. Real extension-host connectivity and translation quality were accepted in a manual trial before release.
+## Sources
+
+- [Immersive Translate repository statement](https://raw.githubusercontent.com/immersive-translate/immersive-translate/main/README_english.md)
+- [Immersive Translate service/API guidance](https://immersivetranslate.com/en/docs/services/)
+- [Immersive Translate membership agreement](https://immersivetranslate.com/en/docs/MEMBERSHIP-TERMS/)
+- [AI Horde README and public anonymous API](https://raw.githubusercontent.com/Haidra-Org/AI-Horde/main/README.md)
+- [AI Horde browser integration guide](https://haidra-org.github.io/AI-Horde/how-to/add_chat_to_a_frontend/)
+- [AI Horde chat front API reference](https://haidra-org.github.io/AI-Horde/reference/chat_front/)
+- [AI Horde prompt provenance](https://raw.githubusercontent.com/Haidra-Org/AI-Horde/main/docs/reference/prompt_provenance.md)
+- [AI Horde service limits](https://haidra-org.github.io/AI-Horde/reference/service_limits/)
+- [Pollinations Classic API](https://raw.githubusercontent.com/pollinations/pollinations/master/APIDOCS.md)
+- [Lingva REST API and instance list](https://raw.githubusercontent.com/TheDavidDelta/lingva-translate/main/README.md)
+- [LibreTranslate public mirrors](https://docs.libretranslate.com/community/mirrors/)
+- [Apertium public pair list](https://apertium.org/apy/listPairs)
+- [MyMemory API specification](https://mymemory.translated.net/doc/spec.php)
+- [MyMemory usage limits](https://mymemory.translated.net/doc/usagelimits.php)
+- [MyMemory terms and privacy policy](https://mymemory.translated.net/terms-and-conditions)
+- [Hugging Face Inference Providers authentication](https://huggingface.co/docs/inference-providers/index)
+- [OpenRouter free-model limits](https://openrouter.ai/docs/api-reference/limits)
+- [DeepL API key management](https://developers.deepl.com/docs/admin/managing-api-keys.md)

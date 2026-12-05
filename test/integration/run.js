@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Cross-platform integration test against a real, freshly downloaded VS Code Stable build.
-//   1. Patch/restore the real installation files directly (layout, CSP hash, checksums).
+//   1. Patch/restore the real installation files directly (layout, CSP hash, integrity hook).
 //   2. Run the elevated maintenance step through VS Code's own Electron binary (as the admin prompt does);
 //      on macOS/Linux also as root via sudo, checking the state files are handed back to the user.
 //   3. Launch VS Code with the extension: it integrates on startup; relaunch on the patched build; disable/restore.
@@ -74,9 +74,10 @@ async function main() {
   const config = { endpoint: 'http://127.0.0.1:17865', token: 'integration', version: 'test' };
   assert.equal(applyPatch(appRoot, state, ui.toString(), config).changed, true);
   assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('__imtFreshChecksums'), 'integrity-check hook not applied');
+  assert.ok(fs.readFileSync(files.webview, 'utf8').includes("searchParams.set('disableServiceWorker', 'true');"), 'sidebar worker-free option not applied');
   assert.equal(sha(files.browserMain), pristine.browserMain, 'main process must remain pristine');
   assert.equal(sha(files.browserPreload), pristine.browserPreload, 'BrowserView preload must remain pristine');
-  assertChecksums(appRoot);
+  assert.equal(sha(files.product), pristine.product, 'product.json must remain pristine after direct apply');
   assert.equal(restorePatch(appRoot, state), true);
   assertPristine();
   console.log('1. direct patch/restore: ok');
@@ -86,7 +87,7 @@ async function main() {
   fs.mkdirSync(elevated);
   fs.writeFileSync(path.join(elevated, 'bridge-token'), 'integration');
   assert.deepEqual(maintenance(appRoot, executable, elevated, 'apply'), { ok: true, changed: true, mainChanged: false });
-  assertChecksums(appRoot);
+  assert.equal(sha(files.product), pristine.product, 'product.json must remain pristine after elevated apply');
   assert.deepEqual(maintenance(appRoot, executable, elevated, 'restore'), { ok: true, changed: true, mainChanged: false });
   assertPristine();
   if (process.platform !== 'win32') {
@@ -94,6 +95,7 @@ async function main() {
     fs.mkdirSync(rootState);
     fs.writeFileSync(path.join(rootState, 'bridge-token'), 'integration');
     assert.deepEqual(maintenance(appRoot, executable, rootState, 'apply', { sudo: true }), { ok: true, changed: true, mainChanged: false });
+    assert.equal(sha(files.product), pristine.product, 'product.json must remain pristine after root apply');
     for (const name of fs.readdirSync(rootState)) {
       assert.equal(fs.statSync(path.join(rootState, name)).uid, process.getuid(), `${name} left owned by root`);
     }
@@ -119,13 +121,19 @@ async function main() {
     devRoot = path.join(temp, 'repo');
     fs.symlinkSync(root, devRoot, 'junction');
   }
+  // --user-data-dir alone is not isolation: VS Code keeps the GitHub sign-in in ~/.vscode-shared, and an
+  // instance whose safeStorage key cannot decrypt it deletes it, signing the user's real VS Code out.
+  const sharedData = path.join(temp, 'shared-data');
+  const home = path.join(temp, 'home');
+  fs.mkdirSync(home);
   const launch = stage => runTests({
     // test-electron still assumes macOS's binary is called Electron; read the real name from Info.plist.
     vscodeExecutablePath: codeExecutableFor(appRoot, executable),
     extensionDevelopmentPath: devRoot,
     extensionTestsPath: path.join(devRoot, 'test', 'integration', 'suite.js'),
-    extensionTestsEnv: { TRANSLATE_ANYWHERE_PORT: process.env.TRANSLATE_ANYWHERE_PORT || '17865', IMT_STAGE: stage, IMT_USER_DATA: userData, IMT_APP_ROOT: appRoot, IMT_PRISTINE: JSON.stringify(pristine) },
-    launchArgs: [workspace, '--user-data-dir', userData, '--extensions-dir', path.join(temp, 'extensions')]
+    extensionTestsEnv: { TRANSLATE_ANYWHERE_PORT: process.env.TRANSLATE_ANYWHERE_PORT || '17865', IMT_STAGE: stage, IMT_USER_DATA: userData, IMT_APP_ROOT: appRoot, IMT_PRISTINE: JSON.stringify(pristine),
+      USERPROFILE: home, HOME: home },
+    launchArgs: [workspace, '--user-data-dir', userData, '--shared-data-dir', sharedData, '--extensions-dir', path.join(temp, 'extensions')]
   });
   try {
     await launch('integrate');

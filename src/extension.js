@@ -9,11 +9,12 @@ const { PROVIDERS, buildPrompt, resolveProvider, translateWithProvider, listProv
 const { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator } = require('./online');
 const { SettingsPanel } = require('./panel');
 const { compareVersions, createBridge, PORT } = require('./bridge');
-const { applyPatch, restorePatch, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('./patcher');
+const { applyPatch, restorePatch, inspectInstallation, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('./patcher');
 const ui = require('./ui');
 const BRIDGE_GENERATION = 'renderer-relay-v1';
 const { elevatedMaintenance, readOnlyInstallReason } = require('./elevation');
 const { Vocabulary, mergeVocabulary } = require('./vocabulary');
+const { buildFeedbackDraft, feedbackBrowserUrl, submitFeedbackIssue } = require('./feedback');
 const models = require('./models');
 
 const SECTION = 'translateAnywhere';
@@ -78,6 +79,16 @@ async function activate(context) {
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
   const token = fs.readFileSync(tokenFile, 'utf8');
   const version = context.extension.packageJSON.version;
+  const RELEASE_NOTE_SHOWN = 'releaseNotice.1.0.0';
+  const RELEASE_LINE_DISMISSED = 'releaseLine.1.0.0';
+  const releaseNoteActive = version.startsWith('1.0.');
+  // Read before this activation records anything, so a first install is not mistaken for an upgrade. New users get
+  // only the welcome; marking both keys now keeps the 1.0 note away from their later sessions too.
+  const upgradedFromZero = context.globalState.get('welcomeShown') === true || config().get('integration.enabled', false) === true;
+  if (!upgradedFromZero && !context.globalState.get(RELEASE_NOTE_SHOWN)) {
+    await context.globalState.update(RELEASE_NOTE_SHOWN, true);
+    await context.globalState.update(RELEASE_LINE_DISMISSED, true);
+  }
   // The window's UI is loaded before its extension host starts: patches written after this moment are not running here.
   const uiLoadedBefore = Date.now() - process.uptime() * 1000;
   const runtimeConfig = () => patchConfig({
@@ -111,6 +122,7 @@ async function activate(context) {
   let server;
   let sharedBridge = false;
   let patchStatus = 'Not applied';
+  let pendingActivationMessage = '';
   let aiInFlight = 0;
   const aiCache = new Map();
   const onlineTranslator = new OnlineTranslator();
@@ -122,6 +134,8 @@ async function activate(context) {
   context.subscriptions.push({ dispose: cancelOnline });
   const translationEngine = () => config().get('translation.engine', 'ai');
   const onlineProvider = () => config().get('online.provider', 'google');
+  const onlineModel = () => config().get('online.modelId', '');
+  const myMemoryEmailSecret = 'translateAnywhere.online.mymemory.email';
   const onlineConsentKey = id => `onlineConsent.v1.${id}`;
   const onlineAuthorized = id => context.globalState.get(onlineConsentKey(id), false) === true;
   async function revokeOnline(id) {
@@ -130,31 +144,12 @@ async function activate(context) {
     await context.globalState.update(onlineConsentKey(id), undefined);
     panel?.refresh();
   }
-  // One dialog at a time, even if both the sidebar and a settings change ask for it.
-  let consentPrompt;
-  function authorizeOnline() {
-    consentPrompt ||= askOnlineConsent().finally(() => { consentPrompt = undefined; });
-    return consentPrompt;
-  }
-  // Choosing Online (or another service) asks right away instead of failing later in the popup. Settings changes
-  // reach every window, so only the focused one asks.
-  function promptOnlineIfNeeded() {
-    if (translationEngine() !== 'online' || onlineAuthorized(onlineProvider()) || !vscode.window.state.focused) return;
-    authorizeOnline().catch(logError);
-  }
-  async function askOnlineConsent() {
+  // Consent is granted only by the explicit sidebar button. Changing a setting never opens a modal dialog.
+  async function authorizeOnline() {
     const id = onlineProvider();
     const provider = Object.hasOwn(ONLINE_PROVIDERS, id) ? ONLINE_PROVIDERS[id] : undefined;
     if (!provider) throw new Error('Unknown online translation provider.');
-    const allow = L('Allow this service', '允许此服务', 'Diesen Dienst erlauben');
-    const choice = await vscode.window.showWarningMessage(
-      L(`Allow online translation with ${provider.label}?`, `允许使用 ${provider.label} 在线翻译？`, `Online-Übersetzung mit ${provider.label} erlauben?`),
-      { modal: true, detail: L(
-        'Selected text and paragraphs sent by automatic, paragraph or full-page translation leave your computer and go directly to this service. Do not send confidential text, code or credentials. Google uses an unofficial endpoint with no availability guarantee. MyMemory may retain submitted text long-term and share it with translation partners; anonymous use is limited to 5,000 characters/day. There is no automatic fallback to another service or AI. Permission is local to this VS Code profile and can be revoked in the sidebar.',
-        '自动翻译、段落翻译及全文翻译会将相应文本直接发送给所选服务。请勿发送机密文本、代码或凭据。Google 使用非正式接口，不保证可用性。MyMemory 可能长期保存提交的文本并与翻译合作方共享；匿名额度为每天 5,000 字符。失败不会自动切换其他服务或 AI。授权仅保存在本机 VS Code 配置档中，可在侧边栏撤销。',
-        'Automatische, Absatz- und Seitenübersetzungen senden den jeweiligen Text direkt an diesen Dienst. Keine vertraulichen Texte, Code oder Zugangsdaten senden. Google nutzt einen inoffiziellen Endpunkt ohne Verfügbarkeitsgarantie. MyMemory kann Texte langfristig speichern und mit Übersetzungspartnern teilen; anonym sind 5.000 Zeichen/Tag erlaubt. Kein automatischer Wechsel zu anderen Diensten oder KI. Die lokale Profilberechtigung kann in der Seitenleiste widerrufen werden.')
-      }, allow);
-    if (choice === allow) await context.globalState.update(onlineConsentKey(id), true);
+    await context.globalState.update(onlineConsentKey(id), true);
     panel?.refresh();
   }
   const targetLanguage = () => {
@@ -330,13 +325,13 @@ async function activate(context) {
     const useApi = L('Configure AI API…', '配置 AI API…', 'KI-API einrichten…');
     const useOffline = L('Dictionary only', '仅用离线词典', 'Nur Wörterbuch');
     const choice = await vscode.window.showInformationMessage(L(
-      'Translate Anywhere: no Copilot / VS Code language model is available for translating sentences and pages. Use a free online service (Google or MyMemory, no API key), configure your own AI API, or keep only the offline dictionary?',
-      'Translate Anywhere：没有可用的 Copilot / VS Code 语言模型，无法用 AI 翻译句子和整页。要改用免费在线翻译（Google 或 MyMemory，无需 API Key）、配置自己的 AI API，还是只用离线词典？',
-      'Translate Anywhere: Kein Copilot- bzw. VS Code-Sprachmodell für Sätze und Seiten verfügbar. Kostenlosen Online-Dienst nutzen (Google oder MyMemory, ohne API-Schlüssel), eigene KI-API einrichten oder nur das Offline-Wörterbuch verwenden?'),
+      'Translate Anywhere: no Copilot / VS Code language model is available for translating sentences and pages. Use a free online service (AI Horde, Google or MyMemory, no personal key), configure your own AI API, or keep only the offline dictionary?',
+      'Translate Anywhere：没有可用的 Copilot / VS Code 语言模型，无法用 AI 翻译句子和整页。要改用免费在线翻译（AI Horde、Google 或 MyMemory，无需个人 Key）、配置自己的 AI API，还是只用离线词典？',
+      'Translate Anywhere: Kein Copilot- bzw. VS Code-Sprachmodell für Sätze und Seiten verfügbar. Kostenlosen Online-Dienst nutzen (AI Horde, Google oder MyMemory, ohne persönlichen Schlüssel), eigene KI-API einrichten oder nur das Offline-Wörterbuch verwenden?'),
     useOnline, useApi, useOffline);
     if (choice === useOnline) {
       await config().update('translation.engine', 'online', vscode.ConfigurationTarget.Global);
-      await authorizeOnline();
+      await openSidebar('onlineProvider');
     } else if (choice === useApi) {
       await openSidebar('provider');
     } else if (choice === useOffline) {
@@ -535,12 +530,18 @@ async function activate(context) {
       try {
         translation = await onlineTranslator.translate({
           provider: id, text, source: config().get('online.sourceLanguage', 'auto'), target: targetLanguage(),
+          targetLanguage: LANGUAGES[targetLanguage()], modelId: onlineModel(), mode,
+          email: id === 'mymemory' ? await context.secrets.get(myMemoryEmailSecret) || '' : '',
           signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, onDelta
         });
       } finally { onlineRequests.delete(controller); }
       const elapsed = ((Date.now() - started) / 1000).toFixed(1);
       output.appendLine(`Online ${id}: ${elapsed}s for ${text.length} chars (${mode})`);
-      return { translation, source: `${ONLINE_PROVIDERS[id].label} · ${elapsed}s` };
+      const model = id === 'aihorde'
+        ? L(` · ${onlineModel() || 'best available model'}`, ` · ${onlineModel() || '最佳可用模型'}`,
+          ` · ${onlineModel() || 'bestes verfügbares Modell'}`)
+        : '';
+      return { translation, source: `${ONLINE_PROVIDERS[id].label}${model} · ${elapsed}s` };
     }
     if (selectedEngine !== 'ai') throw new Error(`Unknown translation engine: ${selectedEngine}`);
     const providerId = aiProvider();
@@ -643,6 +644,25 @@ async function activate(context) {
     else await context.secrets.delete(secretKey(id));
     panel?.refresh();
     return true;
+  }
+  async function setMyMemoryEmail() {
+    const stored = await context.secrets.get(myMemoryEmailSecret) || '';
+    const value = await vscode.window.showInputBox({
+      title: L('MyMemory contact email', 'MyMemory 联系邮箱', 'MyMemory-Kontaktadresse'),
+      prompt: L('Optional. MyMemory raises the anonymous allowance from 5,000 to 50,000 characters/day when a valid contact email is sent with requests. Stored in VS Code Secret Storage, not synchronized, and never shown in the sidebar. Leave empty and press Enter to remove it.',
+        '可选。发送有效联系邮箱后，MyMemory 将每天额度从 5,000 字符提高到 50,000 字符。保存在 VS Code Secret Storage 中，不同步，也不在侧边栏显示。留空回车可删除。',
+        'Optional. Mit einer gültigen Kontaktadresse erhöht MyMemory das anonyme Kontingent von 5.000 auf 50.000 Zeichen/Tag. In VS Code Secret Storage gespeichert, nicht synchronisiert und nie in der Seitenleiste angezeigt. Leer lassen und Enter drücken, um es zu löschen.'),
+      value: stored ? '' : undefined,
+      placeHolder: stored
+        ? L('A contact email is saved; enter a new one, or leave empty to remove it.', '已保存联系邮箱；可输入新地址，或留空删除。', 'Eine Kontaktadresse ist gespeichert; neue eingeben oder leer lassen zum Löschen.')
+        : L('you@example.com (optional)', 'you@example.com（可选）', 'you@example.com (optional)'),
+      validateInput: value => !value.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? undefined
+        : L('Enter a valid email address or leave it empty.', '请输入有效邮箱，或留空。', 'Gültige E-Mail-Adresse eingeben oder leer lassen.')
+    });
+    if (value === undefined) return;
+    if (value.trim()) await context.secrets.store(myMemoryEmailSecret, value.trim());
+    else await context.secrets.delete(myMemoryEmailSecret);
+    panel?.refresh();
   }
   // QuickPick of AI engines; switching resets the per-provider endpoint/model overrides.
   async function pickProvider(includeVsCode = true) {
@@ -906,6 +926,7 @@ async function activate(context) {
       autoAI: config().get('ai.autoTranslate', true),
       translationEngine: translationEngine(),
       onlineProvider: onlineProvider(),
+      onlineModelId: onlineModel(),
       onlineSourceLanguage: config().get('online.sourceLanguage', 'auto'),
       onlineAuthorized: onlineAuthorized(onlineProvider()),
       surfaces: Object.fromEntries(SURFACES.map(key => [key, surfaces[key] !== false])),
@@ -1232,7 +1253,7 @@ async function activate(context) {
       }
     }
   }
-  // Applying is followed by an automatic reload of this window, so the confirmation here is the only one.
+  // Apply asks for administrator permission only here; the user chooses the later reload after the Chat is idle.
   function elevationText(mode) {
     const text = platformElevationText();
     return text;
@@ -1275,18 +1296,63 @@ async function activate(context) {
     return L('The VS Code installation is on a read-only file system and cannot be integrated.', 'VS Code 安装位于只读文件系统上，无法集成。',
       'Die VS Code-Installation liegt auf einem schreibgeschützten Dateisystem und kann nicht integriert werden.');
   }
-  // The patched integrity check reads the current product.json checksums, so a window reload is enough.
-  async function offerReload(message) {
-    const reload = L('Reload Window', '重载窗口', 'Fenster neu laden');
-    if (await vscode.window.showInformationMessage(message, reload) === reload) {
+  async function openWorkspaceInFreshWindow() {
+    const folders = vscode.workspace.workspaceFolders || [];
+    if (folders.length > 1 && !vscode.workspace.workspaceFile) {
+      const commands = await vscode.commands.getCommands(true);
+      if (commands.includes('workbench.action.duplicateWorkspaceInNewWindow')) {
+        await vscode.commands.executeCommand('workbench.action.duplicateWorkspaceInNewWindow');
+        return;
+      }
+    }
+    const resource = vscode.workspace.workspaceFile || (folders.length === 1 ? folders[0].uri : undefined);
+    if (resource) {
+      await vscode.commands.executeCommand('vscode.openFolder', resource, { forceNewWindow: true });
+    } else {
+      await vscode.commands.executeCommand('workbench.action.newWindow');
+    }
+  }
+  async function offerActivation(message) {
+    if (!vscode.window.state.focused) {
+      pendingActivationMessage = message;
+      patchStatus = 'Webviews ready after reopening; renderer pending a new or reloaded window';
+      panel?.refresh();
+      return;
+    }
+    pendingActivationMessage = '';
+    const reload = { title: L('Reload now (recommended)', '立即重载（推荐）', 'Neu laden (empfohlen)') };
+    const freshWindow = { title: L('Use a new window', '改用新窗口', 'Neues Fenster verwenden') };
+    const later = { title: L('Not now', '暂不处理', 'Nicht jetzt'), isCloseAffordance: true };
+    const choice = await vscode.window.showInformationMessage(message, reload, freshWindow, later);
+    if (choice === freshWindow) {
+      await openWorkspaceInFreshWindow();
+    } else if (choice === reload) {
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
     }
+  }
+  // Upgrades from 0.x get one short note; first installs only see the welcome, and the sidebar line covers everyone.
+  async function offerReleaseNote() {
+    if (!upgradedFromZero || !releaseNoteActive || context.globalState.get(RELEASE_NOTE_SHOWN) || !vscode.window.state.focused) return;
+    await context.globalState.update(RELEASE_NOTE_SHOWN, true);
+    const feedback = L('Share feedback', '反馈一下', 'Feedback geben');
+    const choice = await vscode.window.showInformationMessage(L(
+      'Translate Anywhere 1.0 is here, one month after release—share feedback in the sidebar.',
+      'Translate Anywhere 首次发布整整一个月，1.0 正式版来了；使用中如遇问题，欢迎在侧边栏的「反馈」区告诉我。',
+      'Translate Anywhere 1.0 ist da – einen Monat nach dem ersten Release; bei Problemen können Sie Feedback in der Seitenleiste nutzen.'), feedback);
+    if (choice === feedback) await reportIssue();
+  }
+  async function offerInactiveCodeReload(message) {
+    if (!vscode.window.state.focused) return;
+    const reload = { title: L('Reload this window', '重载当前窗口', 'Dieses Fenster neu laden') };
+    const later = { title: L('Not now', '暂不处理', 'Nicht jetzt'), isCloseAffordance: true };
+    const choice = await vscode.window.showInformationMessage(message, reload, later);
+    if (choice === reload) await vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
   async function offerFullRestart(message) {
     await vscode.window.showInformationMessage(message);
   }
   let browserUnsupportedWarned = false;
-  async function integrate({ autoReload = false } = {}) {
+  async function integrate() {
     if (!server && !sharedBridge) await startBridge();
     const result = await maintain('apply');
     // Another window (or an earlier run) may have patched after this window's UI was loaded.
@@ -1300,7 +1366,7 @@ async function activate(context) {
       vscode.window.showWarningMessage(message).then(undefined, logError);
     }
     patchStatus = result.changed || loadedStale
-      ? 'Applied; reload this window to load the new UI'
+      ? 'Webviews ready after reopening; Chat/Settings need a new or reloaded window'
       : 'Installed and up to date';
     output.appendLine(patchStatus);
     panel?.refresh();
@@ -1308,19 +1374,18 @@ async function activate(context) {
       await offerFullRestart(L('Translate Anywhere removed a legacy BrowserView main-process patch. After saving your work, fully quit and reopen VS Code once to unload that old in-memory code. The new integration does not modify the main process.',
         'Translate Anywhere 已移除旧版内嵌浏览器主进程补丁。保存工作后，请完整退出并重新打开 VS Code 一次，以卸载旧版已驻留内存的代码；新架构不会再修改主进程。',
         'Translate Anywhere hat einen alten BrowserView-Hauptprozess-Patch entfernt. Speichern Sie Ihre Arbeit und starten Sie VS Code einmal vollständig neu, um den alten Speicherstand zu entladen. Die neue Integration ändert den Hauptprozess nicht.'));
-    } else if (result.changed && (result.elevated || autoReload)) {
-      await vscode.commands.executeCommand('workbench.action.reloadWindow');
     } else if (result.changed) {
-      await offerReload(L('Translate Anywhere is integrated with this VS Code version. Reload the window to start using it.',
-        'Translate Anywhere 已为当前 VS Code 版本完成集成，重载窗口后生效。',
-        'Translate Anywhere ist in diese VS Code-Version integriert. Laden Sie das Fenster neu, um es zu verwenden.'));
+      await offerActivation(L(
+        'Translate Anywhere is ready. Reload to finish; a running Chat/Agent turn may be interrupted.',
+        'Translate Anywhere 已就绪。重载后完成启用；进行中的 Chat/Agent 回合可能被中断。',
+        'Translate Anywhere ist bereit. Neu laden schließt die Einrichtung ab; ein laufender Chat-/Agent-Turn könnte unterbrochen werden.'));
     } else if (loadedStale) {
-      const message = L('Translate Anywhere was set up for this VS Code version in another window. Reload this window to use it here too.',
-        'Translate Anywhere 已在另一个窗口中为当前 VS Code 版本完成集成，重载本窗口即可在这里使用。',
-        'Translate Anywhere wurde in einem anderen Fenster für diese VS Code-Version eingerichtet. Laden Sie dieses Fenster neu, um es auch hier zu verwenden.');
-      if (autoReload) await vscode.commands.executeCommand('workbench.action.reloadWindow');
-      else await offerReload(message);
+      await offerActivation(L(
+        'Translate Anywhere was updated. Reload to finish; a running Chat/Agent turn may be interrupted.',
+        'Translate Anywhere 已更新。重载后完成启用；进行中的 Chat/Agent 回合可能被中断。',
+        'Translate Anywhere wurde aktualisiert. Neu laden schließt die Einrichtung ab; ein laufender Chat-/Agent-Turn könnte unterbrochen werden.'));
     }
+    return result.mainChanged || result.changed || loadedStale;
   }
   async function enable() {
     if (!config().get('integration.enabled', false)) {
@@ -1328,16 +1393,108 @@ async function activate(context) {
         L('Enable the Translate Anywhere UI integration?', '启用 Translate Anywhere 界面集成？', 'UI-Integration von Translate Anywhere aktivieren?'),
         {
           modal: true,
-          detail: L('To show translations inside Chat, previews, Settings and the integrated browser, this extension modifies renderer UI files and updates their checksums. Originals are backed up and restored by "Disable & Restore VS Code" or on uninstall. Browser pages use VS Code’s existing BrowserView/CDP service through an isolated world; Electron main code and BrowserView preload files are never modified by the new integration. Page JavaScript receives neither IPC, the bridge token nor a privileged capability.',
-            '为在 Chat、预览、设置页和内嵌浏览器中显示翻译，本扩展会修改渲染器界面文件并更新对应校验值。原文件会备份，可通过“禁用并恢复 VS Code”或卸载时恢复。内嵌浏览器通过独立隔离世界使用 VS Code 现有 BrowserView/CDP 服务；新集成不再修改 Electron 主进程或 BrowserView preload 文件。网页 JavaScript 拿不到 IPC、桥接令牌或特权 capability。',
-            'Um Übersetzungen in Chat, Vorschauen, Einstellungen und dem integrierten Browser anzuzeigen, ändert diese Erweiterung Renderer-UI-Dateien und aktualisiert ihre Prüfsummen. Originale werden beim Deaktivieren/Wiederherstellen oder Deinstallieren wiederhergestellt. Browserseiten nutzen den vorhandenen BrowserView/CDP-Dienst in einer isolierten Welt. Der neue Code ändert weder den Electron-Hauptprozess noch das BrowserView-Preload; Seiten-JavaScript erhält weder IPC noch Token oder Privilegien.')
+          detail: L('This adds a reversible UI script to the local VS Code installation and keeps a backup of the original files. product.json is not changed, and VS Code is never reloaded automatically. Reload afterward for full activation, or use a new window if a Chat/Agent turn is still running. Disable and Restore removes the integration without requiring a full exit.',
+            '这会在本机 VS Code 中加入可还原的界面脚本，并保留原文件备份；product.json 不会改动，也不会自动重载窗口。完成后重载即可完整启用；若 Chat/Agent 仍在运行，可以先打开新窗口。禁用并恢复会移除集成，无需完整退出。',
+            'Dabei wird der lokalen VS-Code-Installation ein wiederherstellbares UI-Skript hinzugefügt und die Originaldateien werden gesichert. product.json bleibt unverändert; VS Code wird nie automatisch neu geladen. Für die vollständige Aktivierung danach neu laden oder bei laufendem Chat-/Agent-Turn ein neues Fenster verwenden. Deaktivieren & wiederherstellen entfernt die Integration, ohne VS Code vollständig zu beenden.')
         },
         L('Allow and Enable', '允许并启用', 'Zulassen und aktivieren')
       );
       if (!consent) return;
       await config().update('integration.enabled', true, vscode.ConfigurationTarget.Global);
     }
-    await integrate({ autoReload: true });
+    // Never reload a user's active Chat automatically. The user picks the recommended reload or a safe alternative.
+    await integrate();
+  }
+  function feedbackDiagnostics() {
+    let integrity;
+    try {
+      const inspection = inspectInstallation(vscode.env.appRoot, stateFolder);
+      integrity = {
+        overall: inspection.overall,
+        backupsValid: inspection.backupsValid === true,
+        productPristine: inspection.productChecksumsMatch === true,
+        effectiveChecksumsMatch: inspection.effectiveChecksumsMatch === true
+      };
+    } catch (error) {
+      logError(error);
+      integrity = { overall: 'inspect-error' };
+    }
+    const engine = translationEngine();
+    const translation = { engine };
+    if (engine === 'online') translation.provider = onlineProvider();
+    if (engine === 'ai') translation.provider = aiProvider();
+    return {
+      extensionVersion: version,
+      vscodeVersion: vscode.version || 'unknown',
+      platform: `${process.platform}-${process.arch}`,
+      appHost: vscode.env.appHost || 'desktop',
+      remote: vscode.env.remoteName ? 'remote' : 'local',
+      uiLanguage: uiLanguage(),
+      integration: {
+        enabled: config().get('integration.enabled', false) === true,
+        autoRepair: config().get('integration.autoRepair', true) === true,
+        bridgeRole: server ? 'owner' : sharedBridge ? 'shared' : 'not-started',
+        integrity
+      },
+      translation,
+      enabledSurfaces: Object.entries(runtimeSettings().surfaces)
+        .filter(([, enabled]) => enabled === true).map(([name]) => name)
+    };
+  }
+  // The exact scope set VS Code's own GitHub sign-in (Copilot) already holds, so only an "Allow" prompt appears.
+  const GITHUB_ISSUE_SCOPES = ['read:user', 'repo', 'user:email', 'workflow'];
+  async function githubAccounts() {
+    try { return await vscode.authentication?.getAccounts?.('github') || []; }
+    catch (error) { logError(error); return []; }
+  }
+  async function feedbackInfo() {
+    const accounts = await githubAccounts();
+    return {
+      diagnostics: JSON.stringify(feedbackDiagnostics(), null, 2),
+      account: accounts.length === 1 ? accounts[0].label : accounts.length ? '*' : ''
+    };
+  }
+  async function sendFeedback(action, kind, text, area = '') {
+    if (typeof text !== 'string' || text.length > 4000) throw new Error('Invalid feedback.');
+    const draft = buildFeedbackDraft(kind, text, feedbackDiagnostics(), version, area);
+    if (action === 'copy') {
+      await vscode.env.clipboard.writeText(`${draft.title}\n\n${draft.body}`);
+      return { ok: true };
+    }
+    if (action === 'open') {
+      if (await vscode.env.openExternal(vscode.Uri.parse(feedbackBrowserUrl(draft))) === false) {
+        throw new Error(L('Could not open the browser.', '无法打开浏览器。', 'Der Browser konnte nicht geöffnet werden.'));
+      }
+      return { ok: true };
+    }
+    if (action !== 'post') throw new Error('Unsupported feedback action.');
+    const accounts = await githubAccounts();
+    let session;
+    try {
+      session = await vscode.authentication.getSession('github', GITHUB_ISSUE_SCOPES, {
+        createIfNone: { detail: L('Used once to post your feedback as a public issue. The token is not stored.',
+          '仅用于一次性把反馈发布为公开 Issue，不会保存令牌。',
+          'Wird einmalig zum Veröffentlichen des Feedbacks als Issue verwendet. Das Token wird nicht gespeichert.') },
+        ...(accounts.length === 1 ? { account: accounts[0] } : {})
+      });
+    } catch (error) {
+      logError(error);
+      return { ok: false, cancelled: true };
+    }
+    if (!session) return { ok: false, cancelled: true };
+    const issue = await submitFeedbackIssue(draft, session.accessToken, version, fetch);
+    return { ok: true, number: issue.number, url: issue.url };
+  }
+  async function reportIssue() {
+    await vscode.commands.executeCommand(`${SettingsPanel.viewType}.focus`);
+    panel?.focus('feedbackText');
+  }
+  async function copyDiagnostics() {
+    await vscode.env.clipboard.writeText(JSON.stringify(feedbackDiagnostics(), null, 2));
+    await vscode.window.showInformationMessage(L(
+      'Diagnostics copied. They contain no selected text, keys, tokens, paths or logs.',
+      '诊断信息已复制，不含划选文本、Key、令牌、路径或日志。',
+      'Diagnosedaten kopiert. Sie enthalten keinen markierten Text, keine Schlüssel, Token, Pfade oder Protokolle.'));
   }
   const guarded = action => async () => {
     try { await action(); }
@@ -1367,19 +1524,20 @@ async function activate(context) {
       await config().update('integration.enabled', false, vscode.ConfigurationTarget.Global);
       const result = await maintain('restore');
       const restored = result.changed;
-      patchStatus = restored ? 'Restored; restart VS Code to unload the UI patch' : 'Disabled';
+      patchStatus = restored
+        ? 'Disabled now; disk is pristine and current loaded code is inactive'
+        : 'Disabled';
       output.appendLine(patchStatus);
       panel?.refresh();
-      if (restored) {
-        const message = result.mainChanged
-          ? L('Legacy BrowserView main-process code was restored. After saving your work, fully quit and reopen VS Code once to unload it; a window reload is not sufficient.',
-            '已恢复旧版 BrowserView 主进程代码对应的原文件。保存工作后，请完整退出并重新打开 VS Code 一次以卸载内存中的旧代码；仅重载窗口不够。',
-            'Alter BrowserView-Hauptprozesscode wurde wiederhergestellt. Speichern Sie Ihre Arbeit und starten Sie VS Code vollständig neu; ein Fenster-Neuladen reicht nicht aus.')
-          : L('VS Code files restored. Reload the window to finish; you may see VS Code\'s one-time "installation appears to be corrupt" notice before that reload.',
-            '已恢复 VS Code 原文件。重载窗口即可完成；重载前可能短暂出现一次“安装已损坏”提示。',
-            'VS Code-Dateien wurden wiederhergestellt. Laden Sie das Fenster neu, um den Vorgang abzuschließen; vorher kann einmalig die Meldung zu einer beschädigten Installation erscheinen.');
-        if (result.mainChanged) await offerFullRestart(message);
-        else await offerReload(message);
+      if (restored && result.mainChanged) {
+        await offerFullRestart(L(
+          'A legacy Electron main-process patch was removed. Fully exit VS Code once after saving your work to unload that old code. Current releases no longer modify the main process.',
+          '已移除一个旧版 Electron 主进程补丁。保存工作后，请完整退出一次 VS Code 以卸载旧代码；当前版本不再修改主进程。',
+          'Ein alter Electron-Hauptprozess-Patch wurde entfernt. Nach dem Speichern VS Code einmal vollständig beenden, um den alten Code zu entladen. Aktuelle Versionen ändern den Hauptprozess nicht.'));
+      } else if (restored) {
+        await offerInactiveCodeReload(L('Translation is disabled now and VS Code files are pristine on disk. Existing injected code is inactive. A fresh webview/window is already clean; reload this window later, after any active Chat/Agent turn finishes, only if you want to unload the inactive code from memory.',
+          '翻译已立即禁用，磁盘上的 VS Code 文件也已恢复。已加载代码会保持惰性；新开的 Webview/窗口已经是干净状态。只有想从内存中卸载惰性代码时，才需等 Chat/Agent 结束后再重载当前窗口。',
+          'Die Übersetzung ist jetzt deaktiviert und die VS Code-Dateien sind auf der Festplatte wieder unverändert. Bereits geladener Code bleibt inaktiv. Neue Webviews/Fenster sind bereits sauber; dieses Fenster erst nach einem laufenden Chat-/Agent-Turn neu laden, wenn auch der inaktive Speicherstand entfernt werden soll.'));
       } else {
         await vscode.window.showInformationMessage(L('Translation disabled.', '已禁用翻译。', 'Übersetzung deaktiviert.'));
       }
@@ -1398,6 +1556,7 @@ async function activate(context) {
       if (id !== 'vscode' && (PROVIDERS[id].keyOptional || await context.secrets.get(secretKey(id)))) await authorizeModel();
     })),
     vscode.commands.registerCommand('translateAnywhere.setApiKey', guarded(() => setApiKey())),
+    vscode.commands.registerCommand('translateAnywhere.setMyMemoryEmail', guarded(setMyMemoryEmail)),
     vscode.commands.registerCommand('translateAnywhere.downloadDictionary', guarded(async () => {
       // A failure is already reported with recovery actions.
       try { await fetchDictionary({ manual: true }); } catch { return; }
@@ -1428,6 +1587,8 @@ async function activate(context) {
     vscode.commands.registerCommand('translateAnywhere.useDefaultDictionary', guarded(() =>
       config().update('dictionary.path', undefined, vscode.ConfigurationTarget.Global))),
     vscode.commands.registerCommand('translateAnywhere.showLog', () => output.show(true)),
+    vscode.commands.registerCommand('translateAnywhere.reportIssue', guarded(reportIssue)),
+    vscode.commands.registerCommand('translateAnywhere.copyDiagnostics', guarded(copyDiagnostics)),
     vscode.commands.registerCommand('translateAnywhere.authorizeAI', guarded(authorizeModel)),
     vscode.commands.registerCommand('translateAnywhere.tryIt', guarded(openPractice)),
     vscode.commands.registerCommand('translateAnywhere.customizeDot', guarded(customizeDot)),
@@ -1465,13 +1626,26 @@ async function activate(context) {
       await vscode.window.showInformationMessage(L(`Removed ${removed} entries.`, `已从生词本删除 ${removed} 条。`, `${removed} Einträge entfernt.`));
     })),
     vscode.commands.registerCommand('translateAnywhere.status', () => {
+      let installIntegrity;
+      try {
+        installIntegrity = inspectInstallation(vscode.env.appRoot, stateFolder);
+      } catch (error) {
+        installIntegrity = { overall: 'inspect-error', error: errorText(error) };
+      }
+      const integrityAdvice = installIntegrity.overall === 'original' && installIntegrity.productChecksumsMatch
+        ? 'Disk files and product.json are pristine.'
+        : installIntegrity.overall === 'patched' && installIntegrity.effectiveChecksumsMatch
+          ? 'The integration patch is verified; product.json remains pristine.'
+          : installIntegrity.overall === 'untracked'
+            ? 'The integration has not been applied to this VS Code installation.'
+            : 'Run "Translate Anywhere: Disable and Restore VS Code" or reinstall VS Code if the installation may have changed outside this extension.';
       output.appendLine(JSON.stringify({
         version, appRoot: vscode.env.appRoot, patchStatus,
         enabled: config().get('integration.enabled', false),
         autoRepair: config().get('integration.autoRepair', true),
         aiProvider: aiProvider(), dictionary: dictionaryState, germanDictionary: germanState,
         bridgeListening: !!server || sharedBridge, sharedBridge, modelId: config().get('ai.modelId', ''),
-        settings: runtimeSettings()
+        settings: runtimeSettings(), installIntegrity, integrityAdvice
       }, null, 2));
       output.show(true);
     })
@@ -1488,6 +1662,11 @@ async function activate(context) {
       if (state.focused) {
         syncVocabulary();
         if (sharedBridge) startBridge().catch(logError);
+        if (pendingActivationMessage) {
+          const message = pendingActivationMessage;
+          pendingActivationMessage = '';
+          offerActivation(message).catch(logError);
+        }
       }
     }));
   // Visibility changes do not fire onDidChangeChatModels. Poll only while the sidebar is
@@ -1503,11 +1682,24 @@ async function activate(context) {
   }, 2000);
   context.subscriptions.push({ dispose: () => clearInterval(visibilityTimer) });
   const languageLabels = context.extension.packageJSON.contributes.configuration.properties[`${SECTION}.targetLanguage`].enumItemLabels;
+  // The sidebar never waits for the AI Horde model list: it renders the last result and refreshes when a load ends.
+  let hordeModels = { models: [], error: '' };
+  let hordeLoad;
+  function loadHordeModels(force = false) {
+    hordeLoad ||= onlineTranslator.listAIHordeModels({ force, signal: AbortSignal.timeout(15000) })
+      .then(models => { hordeModels = { models, error: '' }; },
+        error => { hordeModels = { models: hordeModels.models, error: errorText(error) }; })
+      .finally(() => { hordeLoad = undefined; panel?.refresh(); });
+    return hordeLoad;
+  }
   // Everything the sidebar renders. Values come from settings, so the panel and the Settings UI stay in sync.
   async function panelState() {
     const providerId = aiProvider();
     const preset = PROVIDERS[providerId];
     const modelId = configuredModelId();
+    if (translationEngine() === 'online' && onlineProvider() === 'aihorde' && !hordeModels.models.length && !hordeModels.error) {
+      loadHordeModels();
+    }
     let vscodeModels = [];
     let modelAuthorized = true;
     if (translationEngine() === 'ai' && providerId === 'vscode') {
@@ -1537,6 +1729,7 @@ async function activate(context) {
     }));
     return {
       version, uiLanguage: uiLanguage(), staleBridge: staleOwner,
+      releaseLine: releaseNoteActive && !context.globalState.get(RELEASE_LINE_DISMISSED),
       integration: { enabled: config().get('integration.enabled', false), status: patchStatus },
       targetLanguage: targetLanguage(),
       languages: Object.keys(LANGUAGES).map((code, index) => ({ code, label: languageLabels[index] || code })),
@@ -1544,6 +1737,10 @@ async function activate(context) {
       autoAI: config().get('ai.autoTranslate', true),
       translationEngine: translationEngine(),
       onlineProvider: onlineProvider(),
+      onlineModelId: onlineModel(),
+      onlineModels: hordeModels.models,
+      onlineModelsError: hordeModels.error,
+      hasMyMemoryEmail: !!await context.secrets.get(myMemoryEmailSecret),
       onlineSourceLanguage: config().get('online.sourceLanguage', 'auto'),
       onlineAuthorized: onlineAuthorized(onlineProvider()),
       provider: providerId,
@@ -1576,7 +1773,7 @@ async function activate(context) {
       panel.refresh();
     }
   }
-  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape))$/;
+  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape))$/;
   panel = new SettingsPanel(context, {
     state: panelState,
     update: async (key, value) => {
@@ -1584,6 +1781,9 @@ async function activate(context) {
       const choices = { 'translation.engine': ['ai', 'online', 'offline'], 'online.provider': Object.keys(ONLINE_PROVIDERS),
         'online.sourceLanguage': ['auto', ...ONLINE_LANGUAGES] };
       if (choices[key] && !choices[key].includes(value)) throw new Error(`Invalid value for ${key}`);
+      if (key === 'online.modelId' && value && !hordeModels.models.some(model => model.id === value)) {
+        throw new Error(`Invalid value for ${key}`);
+      }
       if (key === 'ai.provider') return switchProvider(value);
       if (key.startsWith('dot.')) {
         const name = key.slice(4);
@@ -1614,10 +1814,17 @@ async function activate(context) {
         apiKey: await context.secrets.get(secretKey(id)) || '', signal: AbortSignal.timeout(15000)
       });
     },
+    refreshOnlineModels: async () => {
+      await loadHordeModels(true);
+      if (hordeModels.error) throw new Error(hordeModels.error);
+      return hordeModels.models;
+    },
     benchmark: benchmarkModels,
     pickDotIcon, setDotIcon, resetDot,
     removeDotIcon: () => context.globalState.update('dotIcon', undefined),
-    openExternal: url => vscode.env.openExternal(vscode.Uri.parse(url))
+    openExternal: url => vscode.env.openExternal(vscode.Uri.parse(url)),
+    feedbackInfo, sendFeedback,
+    dismissReleaseLine: () => context.globalState.update(RELEASE_LINE_DISMISSED, true)
   });
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(SettingsPanel.viewType, panel),
@@ -1627,7 +1834,6 @@ async function activate(context) {
       if (event.affectsConfiguration(`${SECTION}.dictionary.path`)) reloadDictionary();
       if (event.affectsConfiguration(`${SECTION}.ai`) || event.affectsConfiguration(`${SECTION}.targetLanguage`)) aiCache.clear();
       if (['ai.provider', 'ai.modelId', 'translation.engine'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) scheduleDefaultModel();
-      if (['translation.engine', 'online.provider'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) promptOnlineIfNeeded();
       panel.refresh();
     }),
     context.secrets.onDidChange(() => panel.refresh()),
@@ -1649,7 +1855,8 @@ async function activate(context) {
     try {
       await startBridge();
       if (config().get('integration.enabled', false)) {
-        if (config().get('integration.autoRepair', true)) await integrate();
+        const needsActivation = config().get('integration.autoRepair', true) ? await integrate() : false;
+        if (!needsActivation) await offerReleaseNote();
       } else if (!context.globalState.get('welcomeShown')) {
         await context.globalState.update('welcomeShown', true);
         const action = L('Enable…', '启用…', 'Aktivieren…');
@@ -1659,6 +1866,8 @@ async function activate(context) {
             'Translate Anywhere: Markieren Sie Text in Chat, Markdown-Vorschau, Release Notes oder Einstellungen und zeigen Sie auf den roten Punkt, um ihn zu übersetzen. Aktivieren Sie zuerst die UI-Integration.'),
           action);
         if (choice === action) await guarded(enable)();
+      } else {
+        await offerReleaseNote();
       }
     } catch (error) {
       patchStatus = errorText(error);

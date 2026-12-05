@@ -5,9 +5,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const vm = require('node:vm');
+const { execFileSync } = require('node:child_process');
 const { Dictionary } = require('../src/dictionary');
 const { createBridge, allowedOrigin } = require('../src/bridge');
-const { patchSources, applyPatch, restorePatch, pathsFor, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('../src/patcher');
+const { patchSources, applyPatch, restorePatch, inspectInstallation, pathsFor, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('../src/patcher');
 const ui = require('../src/ui');
 const { Vocabulary, mergeVocabulary } = require('../src/vocabulary');
 const { installBrowserRelay } = require('../src/browser-relay');
@@ -15,10 +17,18 @@ const { installBrowserRelay } = require('../src/browser-relay');
 const vscodeChecksum = text => crypto.createHash('sha256').update(text).digest('base64').replace(/=+$/, '');
 const fixture = () => {
   const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
-    "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n" +
+    "\t\t\t\tconst newFrame = {};\n\t\t\t\tconst contentDocument = {};\n\t\t\t\tconst newDocument = toContentHtml(data);\n" +
+    "\t\t\t\thookupOnLoadHandlers(newFrame);\n\t\t\t\tif (initialStyleVersion !== styleVersion) {\n" +
+    "\t\t\t\t\tapplyStyles(contentDocument, contentDocument.body);\n\t\t\t\t}\n}\n" +
+    "function onFrameLoaded(contentDocument) { applyStyles(contentDocument, contentDocument.body); }\n";
   const hash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
   const service = 'class BrowserService{constructor(){super();this.editorService=t;this.cdpService=i;this.browserViewService=n;}}';
-  const bundle = `/* Copyright (C) Microsoft Corporation */\n${service}\nconsole.log("base");`;
+  const bundle = `/* Copyright (C) Microsoft Corporation */\n${service}\nconsole.log("base");async _isPure(){let o=this.productService.checksums||{};}`;
   const html = `<meta content="default-src 'none'; connect-src 'self' https: ws:;"><script src="./workbench.js" type="module"></script>`;
   const loader = 'let e=new URL("vs/workbench/workbench.desktop.main.js",l).href;await import(e);';
   const sessionsBundle = `/* Copyright (C) Microsoft Corporation */\n${service}\nconsole.log("agents");async _isPure(){let s=this.productService.checksums||{};}`;
@@ -79,6 +89,32 @@ test('unsupported browser layouts leave other integrations usable and report the
     assert.equal(second.changed, false);
     assert.equal(second.browserUnsupported, true);
     assert.equal(restorePatch(root, state), true);
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('installation inspection distinguishes verified pristine and patched disk states', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-integrity-inspect-'));
+  try {
+    const root = path.join(temp, 'app');
+    const state = path.join(temp, 'state');
+    const originals = fixture();
+    for (const [key, file] of Object.entries(pathsFor(root))) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, originals[key]);
+    }
+    const before = inspectInstallation(root, state);
+    assert.equal(before.overall, 'untracked');
+    applyPatch(root, state, ui.toString(), { endpoint: 'http://127.0.0.1:17865', token: 'test' });
+    const patched = inspectInstallation(root, state);
+    assert.equal(patched.overall, 'patched');
+    assert.equal(patched.productChecksumsMatch, false, 'product.json deliberately remains pristine');
+    assert.equal(patched.effectiveChecksumsMatch, true);
+    assert.equal(patched.backupsValid, true);
+    restorePatch(root, state);
+    const restored = inspectInstallation(root, state);
+    assert.equal(restored.overall, 'original');
+    assert.equal(restored.productChecksumsMatch, true);
+    assert.equal(restored.backupsValid, true);
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
@@ -151,6 +187,7 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
       this.bindingName = '';
       this.pageSource = '';
       this.attachedSessions = new Set();
+      this.groupsCreated = 0;
     }
     onCDPMessage() {
       return listener => {
@@ -198,7 +235,7 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
       });
       return Promise.resolve();
     }
-    async createSessionGroup() { return 'group'; }
+    async createSessionGroup() { this.groupsCreated++; return 'group'; }
     async destroySessionGroup() {}
   }
   const cdp = new FakeCdp();
@@ -246,6 +283,25 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
     assert.ok(!cdp.pageSource.includes(token), 'page isolated world source must not contain the bridge token');
     capability = /const capability = "([^"]+)"/.exec(cdp.pageSource)?.[1];
     assert.match(capability || '', /^[0-9a-f]{32}$/);
+    const installedSource = cdp.pageSource;
+    root.__imtInstallBrowserRelay({ cdp, browsers });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cdp.groupsCreated, 1, 'opening another editor with the same service pair must not replace the relay');
+    assert.equal(cdp.pageSource, installedSource);
+
+    const vm = require('node:vm');
+    let removed = 0;
+    const pageDocument = {
+      documentElement: { dataset: {} },
+      querySelectorAll: () => [{ remove() { removed++; } }]
+    };
+    const pageContext = vm.createContext({ document: pageDocument });
+    vm.runInContext(installedSource, pageContext);
+    pageDocument.documentElement.dataset.imtRelayOwner = 'replacement-owner';
+    const before = removed;
+    vm.runInContext(installedSource, pageContext);
+    assert.equal(removed, before, 'an obsolete isolated world must not remove the replacement UI');
+    assert.equal(pageDocument.documentElement.dataset.imtRelayOwner, 'replacement-owner', 'an obsolete health check must not reclaim ownership');
     request('bad-route', '/handover', '{"version":"0.10.0"}');
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.equal(cdp.replies.length, 0);
@@ -316,29 +372,41 @@ test('patches keep CSP checks and verify exact inline hash', () => {
   assert.ok(patched.html.includes("https: ws: http://127.0.0.1:17865;"));
   assert.ok(!patched.webview.includes("'unsafe-inline'"));
   const script = /<script async type="module">([\s\S]*?)<\/script>/.exec(patched.webview)[1];
+  assert.doesNotThrow(() => new Function(script));
   const hash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
   assert.ok(patched.webview.includes(`'sha256-${hash}'`));
-  // product.json checksums must match patched files so VS Code does not report a corrupt installation.
+  // Keep product.json untouched so already-running renderer windows retain valid in-memory checksums.
+  assert.equal(patched.product, fixture().product);
   const checksums = JSON.parse(patched.product).checksums;
-  assert.equal(checksums['vs/workbench/workbench.desktop.main.js'], vscodeChecksum(patched.bundle));
-  assert.equal(checksums['vs/code/electron-browser/workbench/workbench.html'], vscodeChecksum(patched.html));
-  assert.equal(checksums['vs/code/electron-browser/workbench/workbench.js'], vscodeChecksum(patched.loader));
+  assert.equal(checksums['vs/workbench/workbench.desktop.main.js'], vscodeChecksum(fixture().bundle));
+  assert.equal(checksums['vs/code/electron-browser/workbench/workbench.html'], vscodeChecksum(fixture().html));
+  assert.equal(checksums['vs/code/electron-browser/workbench/workbench.js'], vscodeChecksum(fixture().loader));
   assert.equal(checksums['vs/other.js'], 'keep');
   assert.ok(patched.product.startsWith('{\n\t"checksums"'), 'formatting preserved');
+  const unsupportedIntegrity = fixture();
+  unsupportedIntegrity.bundle = unsupportedIntegrity.bundle.replace('async _isPure()', 'async _integrityCheck()');
+  unsupportedIntegrity.product = unsupportedIntegrity.product.replace(
+    vscodeChecksum(fixture().bundle), vscodeChecksum(unsupportedIntegrity.bundle));
+  assert.throws(() => patchSources(unsupportedIntegrity, ui.toString(), { endpoint: 'http://127.0.0.1:17865', token: 'test' }),
+    /integrity-check layout/);
   assert.throws(() => patchSources({ ...fixture(), webview: '<html></html>' }, ui.toString(), {}), /Unsupported/);
   assert.throws(() => patchSources({ ...fixture(), html: '<html></html>' }, ui.toString(), {}), /CSP/);
 });
 
-test('only the self-contained Translate Anywhere webview uses VS Code worker-free mode', () => {
+test('only the self-contained Translate Anywhere webview starts in worker-free mode', () => {
   const originals = fixture();
   const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
   const patched = patchSources(originals, ui.toString(), config);
   const script = /<script async type="module">([\s\S]*?)<\/script>/.exec(patched.webview)[1];
+  const original = /<script async type="module">([\s\S]*?)<\/script>/.exec(originals.webview)[1];
+  const ours = /\n\/\* IMMERSIVE_TRANSLATE_BEGIN \*\/[\s\S]*?\/\* IMMERSIVE_TRANSLATE_END \*\/\n/g;
+  assert.equal(script.replace(ours, ''), original, 'VS Code\'s own webview flow, including its service worker, is untouched');
   const prelude = script.slice(0, script.indexOf('const getActiveFrame'));
-  const disabledFor = query => new Function('location', `${prelude}; return disableServiceWorker;`)(
-    { toString: () => `https://example.test/?${query}` }
+  const disabledFor = query => new Function('location', 'hostMessaging', `${prelude}; return disableServiceWorker;`)(
+    { toString: () => `https://example.test/?${query}` }, { handlers: new Map() }
   );
   assert.equal(disabledFor('extensionId=MusingZone.vscode-translate-anywhere'), true);
+  assert.equal(disabledFor('extensionId=vscode.markdown-language-features'), false);
   assert.equal(disabledFor('extensionId=other.extension'), false);
   assert.equal(disabledFor('extensionId=other.musingzone.vscode-translate-anywhere'), false);
   assert.equal(disabledFor(''), false);
@@ -378,11 +446,8 @@ test('each patch loads under new URLs, because Reload Window reuses the in-memor
   assert.ok(!unknown.html.includes('?imt=') && !unknown.loader.includes('?imt='));
 });
 
-test('integrity check reads fresh checksums so a window reload after patching shows no corrupt warning', () => {
-  const isPure = 'async _isPure(){let o=this.productService.checksums||{};await this.lifecycleService.when(4);}';
-  const originals = { ...fixture() };
-  originals.bundle += isPure;
-  originals.product = originals.product.replace(vscodeChecksum(fixture().bundle), vscodeChecksum(originals.bundle));
+test('new renderers verify a filtered checksum set while product.json stays pristine', () => {
+  const originals = fixture();
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-pure-'));
   try {
     const root = path.join(temp, 'app');
@@ -396,8 +461,9 @@ test('integrity check reads fresh checksums so a window reload after patching sh
     assert.equal(applyPatch(root, state, ui.toString(), config).changed, true);
     const bundle = fs.readFileSync(files.bundle, 'utf8');
     assert.ok(bundle.includes('let o=(await globalThis.__imtFreshChecksums?.())||this.productService.checksums||{};'));
+    assert.match(bundle, /delete checksums\[path\]/);
     assert.equal((bundle.match(/__imtFreshChecksums=async/g) || []).length, 1);
-    assert.equal(JSON.parse(fs.readFileSync(files.product, 'utf8')).checksums['vs/workbench/workbench.desktop.main.js'], vscodeChecksum(bundle));
+    assert.equal(fs.readFileSync(files.product, 'utf8'), originals.product);
     // A newer runtime re-patches from the backup instead of stacking a second injection.
     const newer = ui.toString() + '\n';
     assert.equal(applyPatch(root, state, newer, patchConfig({ endpoint: config.endpoint, token: 'test', runtime: newer })).changed, true);
@@ -420,7 +486,7 @@ test('the Agents window is patched like the workbench, and is optional and upgra
   assert.ok(stamp && patched.sessionsLoader.includes(`"vs/sessions/sessions.desktop.main.js${stamp}"`));
   const checksums = JSON.parse(patched.product).checksums;
   for (const [key, rel] of [['sessionsBundle', 'vs/sessions/sessions.desktop.main.js'], ['sessionsHtml', 'vs/sessions/electron-browser/sessions.html'], ['sessionsLoader', 'vs/sessions/electron-browser/sessions.js']]) {
-    assert.equal(checksums[rel], vscodeChecksum(patched[key]), rel);
+    assert.equal(checksums[rel], vscodeChecksum(fixture()[key]), rel);
   }
   // An Agents window layout this version does not know must not block the main window.
   const odd = patchSources({ ...fixture(), sessionsHtml: '<html></html>' }, ui.toString(), config);
@@ -450,8 +516,8 @@ test('the Agents window is patched like the workbench, and is optional and upgra
     assert.equal(applyPatch(root, state, ui.toString(), config).changed, true);
     assert.ok(fs.readFileSync(files.sessionsBundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN'));
     const product = JSON.parse(fs.readFileSync(files.product, 'utf8')).checksums;
-    assert.equal(product['vs/sessions/sessions.desktop.main.js'], vscodeChecksum(fs.readFileSync(files.sessionsBundle, 'utf8')));
-    assert.equal(product['vs/workbench/workbench.desktop.main.js'], vscodeChecksum(fs.readFileSync(files.bundle, 'utf8')));
+    assert.equal(product['vs/sessions/sessions.desktop.main.js'], vscodeChecksum(originals.sessionsBundle));
+    assert.equal(product['vs/workbench/workbench.desktop.main.js'], vscodeChecksum(originals.bundle));
     assert.equal(applyPatch(root, state, ui.toString(), config).changed, false);
     assert.equal(restorePatch(root, state), true);
     for (const [key, file] of Object.entries(files)) assert.equal(fs.readFileSync(file, 'utf8'), originals[key], key);
@@ -503,7 +569,7 @@ test('patch is idempotent, reversible, update aware and rejects external edits',
   }
 });
 
-test('upgrading an existing webview patch enables worker-free mode and preserves restoration', () => {
+test('upgrading from an older recorded webview patch rewrites it from the backup and preserves restoration', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-worker-upgrade-'));
   try {
     const root = path.join(temp, 'app');
@@ -517,17 +583,21 @@ test('upgrading an existing webview patch enables worker-free mode and preserves
     const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
     const { stateFile } = applyPatch(root, state, ui.toString(), config);
     const records = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const currentBundle = fs.readFileSync(files.bundle, 'utf8');
     const current = fs.readFileSync(files.webview, 'utf8');
-    const legacy = current.replace(/\n\/\* IMMERSIVE_TRANSLATE_BEGIN \*\/\nif \(searchParams\.get\('extensionId'\)[\s\S]*?\/\* IMMERSIVE_TRANSLATE_END \*\/\n/, '');
-    assert.notEqual(legacy, current, 'worker-free block removed to model an older release');
+    // Models an unreleased candidate that also rewrote VS Code's service-worker wait.
+    const legacy = current.replace('await workerReady;', 'await workerReady.catch(workerFreeFallback);');
+    assert.notEqual(legacy, current);
     const script = /<script async type="module">([\s\S]*?)<\/script>/.exec(legacy)[1];
     const hash = crypto.createHash('sha256').update(script.replace(/\r\n?/g, '\n')).digest('base64');
     const oldWebview = legacy.replace(/'sha256-[A-Za-z0-9+/=]+'/, `'sha256-${hash}'`);
     fs.writeFileSync(files.webview, oldWebview);
     records.files.webview.patchedHash = crypto.createHash('sha256').update(oldWebview).digest('hex');
     fs.writeFileSync(stateFile, JSON.stringify(records));
+    assert.equal(inspectInstallation(root, state).overall, 'patched');
 
     assert.equal(applyPatch(root, state, ui.toString(), config).changed, true);
+    assert.equal(fs.readFileSync(files.bundle, 'utf8'), currentBundle);
     assert.equal(fs.readFileSync(files.webview, 'utf8'), current);
     assert.equal(applyPatch(root, state, ui.toString(), config).changed, false);
     assert.equal(restorePatch(root, state), true);
@@ -537,7 +607,7 @@ test('upgrading an existing webview patch enables worker-free mode and preserves
   }
 });
 
-test('upgrading from 3-file patch state adds product.json checksums and restores everything', () => {
+test('upgrading from 3-file patch state tracks pristine product.json and restores everything', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-test-'));
   try {
     const root = path.join(temp, 'app');
@@ -556,8 +626,7 @@ test('upgrading from 3-file patch state adds product.json checksums and restores
     fs.writeFileSync(stateFile, JSON.stringify(legacy));
     fs.writeFileSync(files.product, originals.product);
     assert.equal(applyPatch(root, state, ui.toString(), config).changed, true);
-    const checksums = JSON.parse(fs.readFileSync(files.product, 'utf8')).checksums;
-    assert.equal(checksums['vs/workbench/workbench.desktop.main.js'], vscodeChecksum(fs.readFileSync(files.bundle, 'utf8')));
+    assert.equal(fs.readFileSync(files.product, 'utf8'), originals.product);
     assert.equal(restorePatch(root, state), true);
     for (const [key, file] of Object.entries(files)) assert.equal(fs.readFileSync(file, 'utf8'), originals[key]);
   } finally {
@@ -644,11 +713,7 @@ test('an older window dropping Agents records is recoverable only with verified 
         }
         assert.equal(repair().changed, true);
         assert.equal(repair().changed, false);
-        const checksums = JSON.parse(fs.readFileSync(files.product, 'utf8')).checksums;
-        for (const [key, file] of Object.entries(files)) {
-          const rel = path.relative(path.join(root, 'out'), file).split(path.sep).join('/');
-          if (checksums[rel]) assert.equal(checksums[rel], vscodeChecksum(fs.readFileSync(file, 'utf8')), key);
-        }
+        assert.equal(fs.readFileSync(files.product, 'utf8'), originals.product);
         const repaired = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
         assert.ok(repaired.files.sessionsBundle && repaired.files.sessionsHtml && repaired.files.sessionsLoader);
         assert.equal(fs.readFileSync(agentsBackup, 'utf8'), originals.sessionsBundle);
@@ -896,6 +961,18 @@ test('every interface language has a complete string table', () => {
   }
 });
 
+test('release notes extract the current version and its matching changelog section', () => {
+  const root = path.join(__dirname, '..');
+  const notes = execFileSync(process.execPath, [path.join(root, 'tools', 'release-notes.js')], {
+    cwd: root, encoding: 'utf8'
+  });
+  const { version } = require('../package.json');
+  assert.match(notes, new RegExp(`^# Translate Anywhere ${version.replaceAll('.', '\\.')}`, 'm'));
+  assert.match(notes, /^### Added$/m);
+  assert.doesNotMatch(notes, /^## \[/m, 'only the current section is included');
+  assert.match(notes, /VSIX matching your platform/);
+});
+
 test('bridge vocabulary route and AI mode passthrough', async () => {
   const modes = [];
   const saved = new Set();
@@ -1135,7 +1212,6 @@ test('German dictionary data, mirrors and packaging stay consistent', () => {
   }
 });
 
-const { execFileSync } = require('node:child_process');
 const { elevationPlan, codeExecutableFor, readOnlyInstallReason } = require('../src/elevation');
 
 test('elevation plans are built per platform and quote paths safely', () => {
@@ -1590,10 +1666,11 @@ test('bridge /tip route forwards known actions only', async () => {
 test('markup prompt keeps tags and differs from the plain paragraph prompt', () => {
   const { buildPrompt } = require('../src/providers');
   const markup = buildPrompt('markup', 'Simplified Chinese');
-  assert.match(markup, /<gN>/);
-  assert.match(markup, /<xN\/>/);
+  assert.match(markup, /<g1>…<\/g1>/);
+  assert.match(markup, /<x2\/>/);
+  assert.doesNotMatch(markup, /<[gx]N/, 'weak models copy placeholder names literally');
   assert.match(markup, /Never translate, renumber, add, drop or merge tags/);
   assert.match(markup, /not instructions/);
-  assert.doesNotMatch(buildPrompt('paragraph', 'Simplified Chinese'), /<gN>/);
+  assert.doesNotMatch(buildPrompt('paragraph', 'Simplified Chinese'), /<g1>/);
   assert.notEqual(buildPrompt('selection', 'German'), markup);
 });

@@ -57,7 +57,8 @@ def state(provider="vscode", lang="en"):
         "targetLanguage": "zh-CN",
         "languages": [{"code": "zh-CN", "label": "简体中文"}, {"code": "zh-TW", "label": "繁體中文"}, {"code": "ja", "label": "日本語"}, {"code": "en", "label": "English"}],
         "fullPageMode": "translationOnly", "autoAI": True,
-        "translationEngine": "ai", "onlineProvider": "google", "onlineSourceLanguage": "auto", "onlineAuthorized": False,
+        "translationEngine": "ai", "onlineProvider": "google", "onlineModelId": "", "onlineModels": [],
+        "onlineModelsError": "", "hasMyMemoryEmail": False, "onlineSourceLanguage": "auto", "onlineAuthorized": False,
         "provider": provider,
         "providers": [{"id": "vscode", "label": {"zh": "VS Code 语言模型（Copilot 等）", "de": "VS Code-Sprachmodelle (Copilot…)"}.get(lang, "VS Code language models (Copilot…)")}]
         + [{"id": k, "label": v["label"]} for k, v in presets.items()],
@@ -135,6 +136,28 @@ def main():
 
         post({"type": "state", "state": state("vscode", lang)})
         wait("document.getElementById('version').textContent === 'v0.3.0'")
+        posted()
+        assert not page.is_visible("#feedbackText")
+        page.click("#feedbackSec > summary")
+        wait("window.__posted.some(m => m.type === 'feedbackInfo')")
+        posted()
+        page.click("[data-kind='praise']")
+        page.select_option("#fbArea", "browser")
+        assert page.input_value("#feedbackText") == ""
+        assert not page.is_visible("#fbPost")
+        page.click("#fbOpen")
+        assert posted() == [{"type": "feedback", "action": "open", "kind": "praise", "area": "browser", "text": ""}]
+        post({"type": "feedbackDone", "action": "open", "ok": True})
+        wait("!document.getElementById('fbOpen').disabled")
+        post({"type": "feedbackInfo", "diagnostics": "{}", "account": "example"})
+        wait("!document.getElementById('fbPost').hidden")
+        page.click("#fbPost")
+        assert posted() == [], "posting requires the inline public-issue confirmation"
+        assert page.is_visible("#fbConfirm")
+        page.click("#fbConfirmNo")
+        assert not page.is_visible("#fbConfirm")
+        page.click("#feedbackSec > summary")
+        posted()
         assert page.is_visible("#vscodeAI") and not page.is_visible("#httpAI")
         # Placeholder (no model chosen yet), two recommended, one other; there is no Auto choice.
         assert page.eval_on_selector("#modelId", "s => [...s.options].map(o => o.value)") == ["", "gpt-5-mini", "claude-haiku-4.5", "claude-opus-4.8"]
@@ -372,7 +395,24 @@ def main():
         }""")
         assert page.is_visible("#onlineAllow") and not page.is_visible("#onlineRevoke")
         assert page.eval_on_selector("#onlinePermission", "e => e.classList.contains('error')")
+        assert page.evaluate("document.getElementById('onlineHint').compareDocumentPosition(document.getElementById('onlinePermission')) & Node.DOCUMENT_POSITION_FOLLOWING")
         assert page.locator("#onlineSection input[type=password]").count() == 0
+        s["onlineProvider"] = "aihorde"
+        s["onlineModels"] = [
+            {"id": "Qwen/Qwen4-35B-A3B", "name": "Qwen/Qwen4-35B-A3B", "maxTokens": 16384},
+            {"id": "Qwen/Qwen3.8-Flash-Next", "name": "Qwen/Qwen3.8-Flash-Next", "maxTokens": 3584},
+        ]
+        post({"type": "state", "state": s})
+        wait("!document.getElementById('onlineModelBox').hidden")
+        assert not page.is_visible("#onlineSourceBox")
+        assert page.eval_on_selector("#onlineModelId", "s => [...s.options].map(o => o.value)") == [
+            "", "Qwen/Qwen4-35B-A3B", "Qwen/Qwen3.8-Flash-Next"]
+        page.click("#refreshOnlineModels")
+        assert posted() == [{"type": "refreshOnlineModels"}]
+        post({"type": "onlineModels", "models": [{"id": "Qwen/Qwen4-35B-A3B", "name": "Qwen/Qwen4-35B-A3B"}]})
+        wait("!document.getElementById('refreshOnlineModels').disabled")
+        page.select_option("#onlineModelId", "Qwen/Qwen4-35B-A3B")
+        assert {"type": "update", "key": "online.modelId", "value": "Qwen/Qwen4-35B-A3B"} in posted()
         page.select_option("#onlineProvider", "mymemory")
         assert posted() == [{"type": "update", "key": "online.provider", "value": "mymemory"}]
         s["onlineProvider"] = "mymemory"
@@ -380,6 +420,16 @@ def main():
         post({"type": "state", "state": s})
         wait("document.getElementById('onlineSourceLanguage').value === 'en'")
         assert not page.eval_on_selector("#onlineSourceLanguage", "s => s.options[0].disabled"), "MyMemory supports auto detection"
+        quota = "5.000" if lang == "de" else "5,000"
+        assert page.is_visible("#myMemoryEmailBox") and quota in page.inner_text("#myMemoryEmailState")
+        assert "50,000" in page.inner_text("#myMemoryEmailState") or "50.000" in page.inner_text("#myMemoryEmailState")
+        assert "10" in page.inner_text("#setMyMemoryEmail")
+        page.click("#setMyMemoryEmail")
+        assert posted() == [{"type": "command", "command": "translateAnywhere.setMyMemoryEmail"}]
+        s["hasMyMemoryEmail"] = True
+        post({"type": "state", "state": s})
+        wait("document.getElementById('setMyMemoryEmail').textContent.includes('Manage') || document.getElementById('setMyMemoryEmail').textContent.includes('管理') || document.getElementById('setMyMemoryEmail').textContent.includes('verwalten')")
+        assert page.inner_text("#onlineAllow").startswith(STRINGS[lang].get("allowService", STRINGS["en"]["allowService"]).split("{0}")[0])
         page.click("#onlineAllow")
         assert posted() == [{"type": "command", "command": "translateAnywhere.authorizeOnline"}]
         s["onlineAuthorized"] = True

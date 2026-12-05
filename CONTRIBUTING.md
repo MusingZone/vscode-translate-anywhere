@@ -1,7 +1,7 @@
 # Contributing to Translate Anywhere
 
 Thanks for helping! Bug reports, translations and pull requests are all welcome.
-Please open an [issue](https://github.com/MusingZone/vscode-translate-anywhere/issues) first for larger changes so we can agree on the approach.
+Open **Feedback** in the Translate Anywhere sidebar (or run **Translate Anywhere: Send Feedback**) for quick reports: it opens a prefilled GitHub issue or copies the text. The [structured GitHub forms](https://github.com/MusingZone/vscode-translate-anywhere/issues/new/choose) remain available for detailed bug investigations and feature proposals. Please open an issue first for larger changes so we can agree on the approach.
 
 ## Development setup
 
@@ -42,7 +42,7 @@ Then run **Developer: Reload Window**.
 | `src/browser-relay.js` | Renderer-only BrowserView/CDP relay using a capability-isolated page world. |
 | `src/patcher.js`, `src/elevation.js` | Applying, verifying and restoring the VS Code UI integration. |
 | `src/providers.js` | AI provider presets, prompts and streaming clients. |
-| `src/online.js` | Token-free translation clients, UTF-8 segmentation, bounded queue and memory-only cache. |
+| `src/online.js` | Free Online clients (AI Horde, Google and MyMemory), dynamic community model filtering, UTF-8 segmentation, bounded queue and memory-only cache. |
 | `src/dictionary.js`, `src/dictionary-store.js` | Offline dictionaries (lookup, German stemming) and the verified download with mirrors. |
 | `src/vocabulary.js` | The vocabulary book. |
 | `data/` | Dictionary metadata and licenses. The `.json.gz` dictionaries are excluded from the Marketplace build. |
@@ -113,6 +113,7 @@ Data derived from HanDeDict must stay under CC BY-SA 3.0 and keep `data/HanDeDic
 - Keep the README an overview for users: what it does, the sidebar, the engines, how the integration works, privacy and troubleshooting. Put secondary detail in collapsed `<details>` blocks, and do not add tables of settings or commands; VS Code lists them on the extension's **Features** tab.
 - Files use LF line endings (enforced by `.gitattributes`).
 - Do not commit secrets, API keys, personal paths, machine-specific provider/model names or generated `dist/` packages. Run `npm run privacy:audit` before submitting release documentation or screenshots.
+- Feedback diagnostics must stay sanitized and reviewable: no selected text, API keys, bridge tokens, workspace paths, model IDs, custom provider URLs or log contents. Security reports belong in [private vulnerability reporting](https://github.com/MusingZone/vscode-translate-anywhere/security/advisories/new), not a public issue.
 - By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE.txt). Contributions to the German dictionary data are licensed under CC BY-SA 3.0.
 
 ## Releasing (maintainers)

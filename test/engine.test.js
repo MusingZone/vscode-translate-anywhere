@@ -18,10 +18,21 @@ async function activate(options = {}) {
   options.setup?.(folder);
   const h = {
     values: new Map(Object.entries(options.values || { 'translation.engine': 'online', 'online.provider': 'google', 'online.sourceLanguage': 'auto' })),
-    stored: new Map([['welcomeShown', true]]),
-    commands: new Map(), configListeners: [], focusListeners: [], errors: [], warnings: [], infos: [], closed: 0,
+    stored: new Map(options.firstInstall ? [] : [
+      ['welcomeShown', true],
+      ['releaseNotice.1.0.0', options.releaseNoticeShown !== false]
+    ]),
+    secrets: new Map(),
+    commands: new Map(), configListeners: [], focusListeners: [], textEditorListeners: [], contexts: new Map(),
+    errors: [], warnings: [], infos: [], infoChoices: [], closed: 0,
     allow: false, info: options.info, calls: 0, aiCalls: 0, bridge: undefined, panelApi: undefined, bridgeFetches: [],
-    models: options.models, executedCommands: [],
+    models: options.models, executedCommands: [], commandArguments: [], externalUrls: [], clipboard: '',
+    quickPick: options.quickPick, githubSession: options.githubSession, githubAccounts: options.githubAccounts || [],
+    authRequests: [], feedbackRequests: [],
+    availableCommands: options.availableCommands || [
+      'workbench.action.openIssueReporter',
+      'workbench.action.duplicateWorkspaceInNewWindow'
+    ], input: options.input,
     nextResponse: async url => new URL(url).hostname === 'translate.googleapis.com'
       ? new Response(JSON.stringify([[['translated', 'source']]]))
       : new Response(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'translated' } }))
@@ -38,21 +49,40 @@ async function activate(options = {}) {
       update: async (key, value) => { if (value === undefined) h.stored.delete(key); else h.stored.set(key, value); },
       setKeysForSync: () => {}
     },
-    secrets: { get: async () => undefined, onDidChange: disposable },
+    secrets: {
+      get: async key => h.secrets.get(key),
+      store: async (key, value) => h.secrets.set(key, value),
+      delete: async key => h.secrets.delete(key),
+      onDidChange: disposable
+    },
     languageModelAccessInformation: { onDidChange: disposable, canSendRequest: () => true }
   };
   const vscode = {
-    env: { language: 'en', appRoot: folder },
+    env: {
+      language: 'en', appRoot: folder, appHost: 'desktop', remoteName: undefined,
+      openExternal: async uri => { h.externalUrls.push(uri.toString()); return true; },
+      clipboard: { writeText: async text => { h.clipboard = text; } }
+    },
     window: {
       state: { focused: options.focused !== false },
+      tabGroups: options.tabGroups,
       createOutputChannel: () => ({ ...disposable(), appendLine() {}, show() {} }),
-      registerWebviewViewProvider: disposable, onDidChangeActiveTextEditor: disposable,
+      registerWebviewViewProvider: disposable, registerTreeDataProvider: disposable,
+      onDidChangeActiveTextEditor: callback => { h.textEditorListeners.push(callback); return disposable(); },
       onDidChangeWindowState: callback => { h.focusListeners.push(callback); return disposable(); },
       showWarningMessage: async (message, _options, ...items) => { h.warnings.push(message); return h.allow ? items[0] : undefined; },
-      showInformationMessage: async (message, ...items) => { h.infos.push(message); return h.info ? h.info(items) : undefined; },
-      showErrorMessage: async message => h.errors.push(message)
+      showInformationMessage: async (message, ...items) => {
+        h.infos.push(message);
+        h.infoChoices.push(items);
+        return h.info ? h.info(items) : undefined;
+      },
+      showErrorMessage: async message => h.errors.push(message),
+      showInputBox: async () => h.input,
+      showQuickPick: async items => h.quickPick ? h.quickPick(items) : items[0]
     },
     workspace: {
+      workspaceFile: options.workspaceFile,
+      workspaceFolders: options.workspaceFolders,
       getConfiguration: () => ({
         get: (key, fallback) => h.values.has(key) ? h.values.get(key) : fallback,
         inspect: () => ({}),
@@ -62,8 +92,14 @@ async function activate(options = {}) {
     },
     commands: {
       registerCommand: (id, handler) => { h.commands.set(id, handler); return disposable(); },
-      executeCommand: async id => {
+      getCommands: async () => h.availableCommands,
+      executeCommand: async (id, ...args) => {
+        if (id === 'setContext') {
+          h.contexts.set(args[0], args[1]);
+          return;
+        }
         h.executedCommands.push(id);
+        h.commandArguments.push(args);
         return h.commands.get(id)?.();
       }
     },
@@ -75,6 +111,16 @@ async function activate(options = {}) {
         throw new Error('AI should not be called');
       }
     },
+    authentication: {
+      getAccounts: async provider => { h.authRequests.push({ provider, action: 'getAccounts' }); return h.githubAccounts; },
+      getSession: async (provider, scopes, request) => {
+        h.authRequests.push({ provider, scopes, request });
+        return typeof h.githubSession === 'function'
+          ? h.githubSession(provider, scopes, request)
+          : h.githubSession;
+      }
+    },
+    Uri: { parse: value => ({ toString: () => value }) },
     ConfigurationTarget: { Global: 1 }
   };
   h.vscode = vscode;
@@ -87,8 +133,10 @@ async function activate(options = {}) {
   const mocks = {
     vscode,
     './panel': { SettingsPanel: class {
+      static viewType = 'translateAnywhere.panel';
       constructor(_context, api) { h.panelApi = api; }
       refresh() {}
+      focus(target) { h.panelFocus = target; }
     } },
     './bridge': {
       PORT: 0, compareVersions: realBridge.compareVersions,
@@ -106,6 +154,14 @@ async function activate(options = {}) {
     setTimeout: (callback, delay) => { if (delay <= 100) setImmediate(callback); return 1; },
     setInterval: () => 1, clearTimeout() {}, clearInterval() {},
     fetch: async (url, init) => {
+      if (new URL(url).hostname === 'api.github.com') {
+        h.feedbackRequests.push({ url: String(url), init });
+        if (options.feedbackResponse) return options.feedbackResponse(new URL(url), init, h);
+        return new Response(JSON.stringify({
+          number: 42,
+          html_url: 'https://github.com/MusingZone/vscode-translate-anywhere/issues/42'
+        }), { status: 201 });
+      }
       h.bridgeFetches.push(new URL(url).pathname);
       return options.bridgeFetch(url, init, h);
     },
@@ -140,9 +196,7 @@ test('extension routes the selected engine, gates each service, revokes and neve
     await assert.rejects(bridge.translate('Hello world.'), /permission/);
     assert.equal(h.calls, 0);
     await commands.get('translateAnywhere.authorizeOnline')();
-    await assert.rejects(bridge.translate('Hello world.'), /permission/, 'dismissing the modal grants nothing');
-    h.allow = true;
-    await commands.get('translateAnywhere.authorizeOnline')();
+    assert.equal(h.warnings.length, 0, 'the explicit sidebar action never opens a modal');
     const state = await h.panelApi.state();
     assert.equal(state.onlineAuthorized, true);
     assert.equal(h.aiCalls, 0, 'online sidebar does not load AI models');
@@ -151,14 +205,12 @@ test('extension routes the selected engine, gates each service, revokes and neve
     await bridge.translate('Hello world.');
     assert.equal(h.calls, 1, 'cached requests still pass the consent gate');
 
-    h.allow = false;
     const asked = h.warnings.length;
     h.values.set('online.provider', 'mymemory');
     h.changed('online.provider');
     await flush();
-    assert.equal(h.warnings.length, asked + 1, 'choosing a service that is not allowed yet asks immediately');
+    assert.equal(h.warnings.length, asked, 'choosing a service is calm and does not interrupt the user');
     await assert.rejects(bridge.translate('Hello world.'), /permission/, 'Google consent does not authorize MyMemory');
-    h.allow = true;
     await commands.get('translateAnywhere.authorizeOnline')();
     assert.match((await bridge.translate('Auto detected.')).source, /MyMemory/, 'MyMemory works with the default auto source');
     assert.equal(h.calls, 2);
@@ -201,20 +253,77 @@ test('extension routes the selected engine, gates each service, revokes and neve
   } finally { h.dispose(); }
 });
 
-test('selecting online in an unfocused window does not open a consent dialog there', async () => {
+test('AI Horde is a separate keyless online service with live model selection and no VS Code model access', async () => {
+  let chatBody;
+  const h = await activate({
+    values: { 'translation.engine': 'online', 'online.provider': 'aihorde', 'online.modelId': 'Qwen/Qwen4-35B-A3B' }
+  });
+  try {
+    h.nextResponse = async (url, init) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/v1/models') return new Response(JSON.stringify({
+        data: [{ id: 'Qwen/Qwen4-35B-A3B', top_provider: { max_completion_tokens: 16384 } }]
+      }));
+      assert.equal(init.headers.Authorization, 'Bearer 0000000000', 'the documented public anonymous key is used, not a user secret');
+      chatBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({
+        model: 'Qwen/Qwen4-35B-A3B',
+        choices: [{ message: { role: 'assistant', content: '社区 AI 翻译' } }]
+      }));
+    };
+    await h.panelApi.refreshOnlineModels();
+    const state = await h.panelApi.state();
+    assert.deepEqual(state.onlineModels.map(model => model.id), ['Qwen/Qwen4-35B-A3B']);
+    assert.equal(state.onlineModelId, 'Qwen/Qwen4-35B-A3B');
+    assert.equal(h.aiCalls, 0, 'AI Horde does not call vscode.lm');
+    await assert.rejects(h.bridge.translate('Hello world.'), /permission/);
+    await h.commands.get('translateAnywhere.authorizeOnline')();
+    assert.equal(h.warnings.length, 0, 'explicit inline authorization does not open a warning dialog');
+    const result = await h.bridge.translate('Hello world.');
+    assert.equal(result.translation, '社区 AI 翻译');
+    assert.match(result.source, /AI Horde.*Qwen\/Qwen4-35B-A3B/);
+    assert.equal(chatBody.model, 'Qwen/Qwen4-35B-A3B');
+    assert.equal(chatBody.models, undefined);
+    assert.equal(h.aiCalls, 0, 'personal AI remains untouched before and after the translation');
+    await assert.rejects(h.panelApi.update('online.modelId', 'missing/model'), /Invalid value/);
+  } finally { h.dispose(); }
+});
+
+test('MyMemory contact email stays in Secret Storage and is sent only with MyMemory requests', async () => {
+  let requestedEmail;
+  const h = await activate({
+    values: { 'translation.engine': 'online', 'online.provider': 'mymemory', 'online.sourceLanguage': 'en' },
+    input: 'reader@example.com'
+  });
+  try {
+    await h.commands.get('translateAnywhere.setMyMemoryEmail')();
+    assert.equal(h.secrets.get('translateAnywhere.online.mymemory.email'), 'reader@example.com');
+    assert.equal((await h.panelApi.state()).hasMyMemoryEmail, true);
+    h.nextResponse = async url => {
+      requestedEmail = new URL(url).searchParams.get('de');
+      return new Response(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'translated' } }));
+    };
+    await h.commands.get('translateAnywhere.authorizeOnline')();
+    await h.bridge.translate('Hello world.');
+    assert.equal(requestedEmail, 'reader@example.com');
+    assert.equal(h.aiCalls, 0);
+  } finally { h.dispose(); }
+});
+
+test('selecting online never opens a consent dialog, in either focused or unfocused windows', async () => {
   const h = await activate({ values: { 'translation.engine': 'ai' } });
   try {
     const before = h.warnings.length;
     h.vscode.window.state.focused = false;
     h.values.set('translation.engine', 'online');
-    // Every window receives the settings change; only the focused one should ask.
+    // Every window receives the settings change, but consent remains an explicit inline action.
     h.changed('translation.engine');
     await flush();
     assert.equal(h.warnings.length, before);
     h.vscode.window.state.focused = true;
     h.changed('translation.engine');
     await flush();
-    assert.equal(h.warnings.length, before + 1);
+    assert.equal(h.warnings.length, before);
   } finally { h.dispose(); }
 });
 
@@ -222,15 +331,16 @@ test('without any VS Code model, AI mode offers free online translation and only
   const h = await activate({ values: { 'translation.engine': 'ai' }, models: [] });
   try {
     h.info = items => items[0];
-    h.allow = true;
     await assert.rejects(h.bridge.translate('Hello world.'), /No VS Code language model/);
     assert.equal(h.calls, 0, 'nothing is sent online while choosing');
     await flush();
     assert.equal(h.infos.length, 1);
     assert.match(h.infos[0], /no Copilot/);
     assert.equal(h.values.get('translation.engine'), 'online');
-    assert.equal(h.stored.get('onlineConsent.v1.google'), true);
-    assert.equal(h.warnings.length, 1, 'exactly one consent dialog');
+    assert.equal(h.stored.get('onlineConsent.v1.google'), undefined);
+    assert.equal(h.warnings.length, 0, 'switching engines is non-modal');
+    await assert.rejects(h.bridge.translate('Hello world.'), /permission/);
+    await h.commands.get('translateAnywhere.authorizeOnline')();
     assert.match((await h.bridge.translate('Hello world.')).source, /Google/);
     h.values.set('translation.engine', 'ai');
     await assert.rejects(h.bridge.translate('Again.'), /No VS Code language model/);
@@ -297,7 +407,11 @@ test('activation does not wait for integration prompts, so the sidebar can load'
   const { pathsFor } = require('../src/patcher');
   const crypto = require('node:crypto');
   const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
-    "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n\t\t\t\tconst newDocument = toContentHtml(data);\n\t\t\t\thookupOnLoadHandlers(newFrame);\n}\n";
   const hash = crypto.createHash('sha256').update(script).digest('base64');
   const files = {
     bundle: '/* Copyright (C) Microsoft Corporation */',
@@ -322,16 +436,25 @@ test('activation does not wait for integration prompts, so the sidebar can load'
   const h = await Promise.race([pending, new Promise((_, reject) => setTimeout(() => reject(new Error('activate() blocked')), 3000))]);
   try {
     for (let i = 0; i < 100 && !h.infos.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.match(h.infos[0], /Reload the window/);
+    assert.match(h.infos[0], /Reload to finish/);
     assert.ok(fs.readFileSync(pathsFor(appRoot).bundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN'));
   } finally { h.dispose(); }
 });
 
-test('explicit enable reloads automatically after applying a renderer patch', async () => {
+test('the settings sidebar is contributed unconditionally, so it works before the UI integration is enabled', () => {
+  const views = require('../package.json').contributes.views.translateAnywhere;
+  assert.deepEqual(views.map(view => [view.id, view.when]), [['translateAnywhere.panel', undefined]]);
+});
+
+test('explicit enable never reloads an active Chat, and disable is immediately logical and reversible', async () => {
   const { pathsFor } = require('../src/patcher');
   const crypto = require('node:crypto');
   const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
-    "const disableServiceWorker = searchParams.has('disableServiceWorker');\nconst getActiveFrame = () => {};\n";
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n\t\t\t\tconst newDocument = toContentHtml(data);\n\t\t\t\thookupOnLoadHandlers(newFrame);\n}\n";
   const hash = crypto.createHash('sha256').update(script).digest('base64');
   const files = {
     bundle: '/* Copyright (C) Microsoft Corporation */',
@@ -354,8 +477,265 @@ test('explicit enable reloads automatically after applying a renderer patch', as
     h.allow = true;
     await h.commands.get('translateAnywhere.enable')();
     assert.equal(h.values.get('integration.enabled'), true);
+    assert.deepEqual(h.executedCommands, [], 'applying the patch must not interrupt an active Chat/Agent turn');
+    assert.match(h.infos[0], /Reload to finish/);
+
+    await h.commands.get('translateAnywhere.disable')();
+    assert.equal(h.values.get('integration.enabled'), false);
+    assert.deepEqual(h.executedCommands, [], 'restore must not use a corrupting window reload');
+    assert.match(h.infos.at(-1), /disabled now/);
+  } finally { h.dispose(); }
+});
+
+test('activation makes reload the recommended first action and explains the Chat interruption risk', async () => {
+  const { pathsFor } = require('../src/patcher');
+  const crypto = require('node:crypto');
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n\t\t\t\tconst newDocument = toContentHtml(data);\n\t\t\t\thookupOnLoadHandlers(newFrame);\n}\n";
+  const hash = crypto.createHash('sha256').update(script).digest('base64');
+  const files = {
+    bundle: '/* Copyright (C) Microsoft Corporation */',
+    html: `<meta content="default-src 'none'; connect-src 'self';">`,
+    loader: '',
+    webview: `<meta content="script-src 'sha256-${hash}' 'self'; frame-src 'self';"><script async type="module">${script}</script>`,
+    product: '{}'
+  };
+  const h = await activate({
+    values: { 'integration.enabled': false, 'integration.autoRepair': false },
+    info: items => items[0],
+    setup: folder => {
+      for (const [key, file] of Object.entries(pathsFor(folder))) {
+        if (files[key] === undefined) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, files[key]);
+      }
+    }
+  });
+  try {
+    h.allow = true;
+    await h.commands.get('translateAnywhere.enable')();
     assert.deepEqual(h.executedCommands, ['workbench.action.reloadWindow']);
-    assert.equal(h.infos.length, 0, 'explicit Enable should not require a second user action');
+    assert.match(h.infos[0], /running Chat\/Agent turn may be interrupted/);
+    assert.deepEqual(h.infoChoices[0].map(item => item.title), [
+      'Reload now (recommended)',
+      'Use a new window',
+      'Not now'
+    ]);
+    assert.ok(h.infoChoices[0].every(item => item.title.length <= 24), 'notification actions must not be ellipsized');
+    assert.ok(h.infos[0].length <= 110, 'notification text must fit a compact VS Code toast');
+    assert.equal(h.infoChoices[0][2].isCloseAffordance, true);
+  } finally { h.dispose(); }
+});
+
+test('upgrades from 0.x get one short 1.0 note; first installs only get the welcome', async () => {
+  const upgraded = await activate({
+    values: { 'integration.enabled': true, 'integration.autoRepair': false },
+    releaseNoticeShown: false
+  });
+  try {
+    await flush();
+    const index = upgraded.infos.findIndex(message => message.includes('1.0'));
+    assert.notEqual(index, -1);
+    assert.ok(upgraded.infos[index].length <= 90, 'the note stays a single short sentence');
+    assert.deepEqual([...upgraded.infoChoices[index]], ['Share feedback']);
+    assert.equal(upgraded.stored.get('releaseNotice.1.0.0'), true);
+    assert.equal((await upgraded.panelApi.state()).releaseLine, true);
+    await upgraded.panelApi.dismissReleaseLine();
+    assert.equal((await upgraded.panelApi.state()).releaseLine, false);
+  } finally { upgraded.dispose(); }
+
+  const fresh = await activate({ values: { 'integration.enabled': false }, firstInstall: true });
+  try {
+    await flush();
+    assert.equal(fresh.infos.length, 1, 'only the welcome is shown');
+    assert.doesNotMatch(fresh.infos[0], /1\.0/);
+    assert.equal(fresh.stored.get('releaseNotice.1.0.0'), true, 'a later activation is not mistaken for an upgrade');
+    assert.equal((await fresh.panelApi.state()).releaseLine, false, 'new users do not get the sidebar line either');
+    assert.equal(fresh.stored.get('releaseLine.1.0.0'), true);
+  } finally { fresh.dispose(); }
+});
+
+test('Chat can activate in a new window while the current window remains untouched', async () => {
+  const { pathsFor } = require('../src/patcher');
+  const crypto = require('node:crypto');
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n\t\t\t\tconst newDocument = toContentHtml(data);\n\t\t\t\thookupOnLoadHandlers(newFrame);\n}\n";
+  const hash = crypto.createHash('sha256').update(script).digest('base64');
+  const files = {
+    bundle: '/* Copyright (C) Microsoft Corporation */',
+    html: `<meta content="default-src 'none'; connect-src 'self';">`,
+    loader: '',
+    webview: `<meta content="script-src 'sha256-${hash}' 'self'; frame-src 'self';"><script async type="module">${script}</script>`,
+    product: '{}'
+  };
+  const h = await activate({
+    values: { 'integration.enabled': false, 'integration.autoRepair': false },
+    info: items => items.find(item => item.title === 'Use a new window'),
+    setup: folder => {
+      for (const [key, file] of Object.entries(pathsFor(folder))) {
+        if (files[key] === undefined) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, files[key]);
+      }
+    }
+  });
+  try {
+    h.allow = true;
+    await h.commands.get('translateAnywhere.enable')();
+    assert.deepEqual(h.executedCommands, ['workbench.action.newWindow']);
+    assert.ok(!h.executedCommands.includes('workbench.action.reloadWindow'));
+  } finally { h.dispose(); }
+});
+
+test('the low-impact activation preserves an untitled multi-root workspace in the new window', async () => {
+  const { pathsFor } = require('../src/patcher');
+  const crypto = require('node:crypto');
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n\t\t\t\tconst newDocument = toContentHtml(data);\n\t\t\t\thookupOnLoadHandlers(newFrame);\n}\n";
+  const hash = crypto.createHash('sha256').update(script).digest('base64');
+  const files = {
+    bundle: '/* Copyright (C) Microsoft Corporation */',
+    html: `<meta content="default-src 'none'; connect-src 'self';">`,
+    loader: '',
+    webview: `<meta content="script-src 'sha256-${hash}' 'self'; frame-src 'self';"><script async type="module">${script}</script>`,
+    product: '{}'
+  };
+  const h = await activate({
+    values: { 'integration.enabled': false, 'integration.autoRepair': false },
+    workspaceFolders: [{ uri: 'file:///one' }, { uri: 'file:///two' }],
+    info: items => items.find(item => item.title === 'Use a new window'),
+    setup: folder => {
+      for (const [key, file] of Object.entries(pathsFor(folder))) {
+        if (files[key] === undefined) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, files[key]);
+      }
+    }
+  });
+  try {
+    h.allow = true;
+    await h.commands.get('translateAnywhere.enable')();
+    assert.deepEqual(h.executedCommands, ['workbench.action.duplicateWorkspaceInNewWindow']);
+  } finally { h.dispose(); }
+});
+
+test('feedback opens the sidebar card; open and copy send nothing, and diagnostics stay sanitized', async () => {
+  const h = await activate({
+    values: {
+      'translation.engine': 'ai',
+      'ai.provider': 'custom',
+      'ai.modelId': 'private-model-id',
+      'ai.baseUrl': 'https://private.example.invalid/v1',
+      'integration.enabled': false
+    }
+  });
+  try {
+    h.vscode.env.remoteName = 'private-remote-host';
+    await h.commands.get('translateAnywhere.reportIssue')();
+    assert.ok(h.executedCommands.includes('translateAnywhere.panel.focus'));
+    assert.equal(h.panelFocus, 'feedbackText');
+
+    const info = await h.panelApi.feedbackInfo();
+    assert.equal(info.account, '', 'no account offer without a VS Code GitHub sign-in');
+    assert.match(info.diagnostics, /"overall"/);
+    assert.match(info.diagnostics, /"remote": "remote"/);
+    const leaks = /private-model-id|private\.example|private-remote-host|bridge-token|appRoot/;
+    assert.doesNotMatch(info.diagnostics, leaks);
+
+    assert.deepEqual({ ...await h.panelApi.sendFeedback('open', 'bug', 'Release Notes lost its styles.') }, { ok: true });
+    const url = new URL(h.externalUrls[0]);
+    assert.equal(url.origin + url.pathname, 'https://github.com/MusingZone/vscode-translate-anywhere/issues/new');
+    assert.match(url.searchParams.get('title'), /^\[Bug\] Release Notes lost its styles/);
+    assert.doesNotMatch(url.searchParams.get('body'), leaks);
+
+    await h.panelApi.sendFeedback('copy', 'idea', 'Make feedback easier.');
+    assert.match(h.clipboard, /^\[Idea\] Make feedback easier/);
+    assert.equal(h.feedbackRequests.length, 0);
+    assert.equal(h.authRequests.filter(request => request.action !== 'getAccounts').length, 0, 'no sign-in is requested');
+    await assert.rejects(h.panelApi.sendFeedback('open', 'bug', 'x'.repeat(4001)), /Invalid/);
+    await h.panelApi.sendFeedback('open', 'bug', '', 'browser');
+    const clicksOnly = new URL(h.externalUrls[1]);
+    assert.match(clicksOnly.searchParams.get('body'), /Area: Integrated browser \/ local HTML/);
+    assert.match(clicksOnly.searchParams.get('body'), /Something is not working/);
+    await assert.rejects(h.panelApi.sendFeedback('open', 'bug', '', 'private-path'), /Invalid feedback area/);
+  } finally { h.dispose(); }
+});
+
+test('posting with the VS Code GitHub account reuses the existing scope set and never stores the token', async () => {
+  const h = await activate({
+    githubAccounts: [{ id: '1', label: 'signed-in-user' }],
+    githubSession: { accessToken: 'approved-token', account: { label: 'signed-in-user' } }
+  });
+  try {
+    assert.equal((await h.panelApi.feedbackInfo()).account, 'signed-in-user');
+    const result = await h.panelApi.sendFeedback('post', 'praise', 'The new feedback flow is easy.');
+    assert.deepEqual({ ...result }, { ok: true, number: 42, url: 'https://github.com/MusingZone/vscode-translate-anywhere/issues/42' });
+    const request = h.authRequests.find(item => item.scopes);
+    assert.deepEqual([...request.scopes], ['read:user', 'repo', 'user:email', 'workflow']);
+    assert.ok(request.request.createIfNone.detail, 'the consent prompt explains the one-time use');
+    assert.equal(request.request.account.label, 'signed-in-user');
+    assert.equal(h.feedbackRequests[0].init.headers.Authorization, 'Bearer approved-token');
+    assert.ok(![...h.stored.values(), ...h.secrets.values()].some(value => JSON.stringify(value)?.includes('approved-token')));
+
+    h.githubSession = () => { throw new Error('User did not consent'); };
+    assert.deepEqual({ ...await h.panelApi.sendFeedback('post', 'bug', 'Declined.') }, { ok: false, cancelled: true });
+    assert.equal(h.feedbackRequests.length, 1);
+  } finally { h.dispose(); }
+});
+
+test('background patching waits for focus before showing the activation prompt', async () => {
+  const { pathsFor } = require('../src/patcher');
+  const crypto = require('node:crypto');
+  const script = "\nconst searchParams = new URL(location.toString()).searchParams;\n" +
+    "const disableServiceWorker = searchParams.has('disableServiceWorker');\n" +
+    "\t\tif (!disableServiceWorker) {}\n" +
+    "function toContentHtml(data) { const text = data.contents;\n" +
+    "const newDocument = new DOMParser().parseFromString(text, 'text/html'); return text; }\n" +
+    "const getActiveFrame = () => {};\nasync function update() {\n\t\t\t\t\tawait workerReady;\n\t\t\t\tconst newDocument = toContentHtml(data);\n\t\t\t\thookupOnLoadHandlers(newFrame);\n}\n";
+  const hash = crypto.createHash('sha256').update(script).digest('base64');
+  const files = {
+    bundle: '/* Copyright (C) Microsoft Corporation */',
+    html: `<meta content="default-src 'none'; connect-src 'self';">`,
+    loader: '',
+    webview: `<meta content="script-src 'sha256-${hash}' 'self'; frame-src 'self';"><script async type="module">${script}</script>`,
+    product: '{}'
+  };
+  const h = await activate({
+    values: { 'integration.enabled': true, 'integration.autoRepair': true },
+    focused: false,
+    setup: folder => {
+      for (const [key, file] of Object.entries(pathsFor(folder))) {
+        if (files[key] === undefined) continue;
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, files[key]);
+      }
+    }
+  });
+  try {
+    await flush();
+    assert.equal(h.infos.length, 0, 'a background window must not steal focus or prompt over the active Chat');
+    assert.deepEqual(h.executedCommands, []);
+    assert.match((await h.panelApi.state()).integration.status, /Webviews ready after reopening/);
+    h.focus(true);
+    await flush();
+    assert.equal(h.infos.length, 1, 'the deferred prompt is shown once the window becomes foreground');
+    assert.match(h.infos[0], /Reload to finish/);
+    h.focus(false);
+    h.focus(true);
+    await flush();
+    assert.equal(h.infos.length, 1, 'foreground churn must not duplicate the prompt');
   } finally { h.dispose(); }
 });
 
