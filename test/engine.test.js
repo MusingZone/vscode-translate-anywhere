@@ -654,7 +654,7 @@ test('feedback opens the sidebar card; open and copy send nothing, and diagnosti
     const leaks = /private-model-id|private\.example|private-remote-host|bridge-token|appRoot/;
     assert.doesNotMatch(info.diagnostics, leaks);
 
-    assert.deepEqual({ ...await h.panelApi.sendFeedback('open', 'bug', 'Release Notes lost its styles.') }, { ok: true });
+    assert.deepEqual({ ...await h.panelApi.sendFeedback('open', 'bug', 'Release Notes lost its styles.') }, { ok: true, copied: false });
     const url = new URL(h.externalUrls[0]);
     assert.equal(url.origin + url.pathname, 'https://github.com/MusingZone/vscode-translate-anywhere/issues/new');
     assert.match(url.searchParams.get('title'), /^\[Bug\] Release Notes lost its styles/);
@@ -670,6 +670,18 @@ test('feedback opens the sidebar card; open and copy send nothing, and diagnosti
     assert.match(clicksOnly.searchParams.get('body'), /Area: Integrated browser \/ local HTML/);
     assert.match(clicksOnly.searchParams.get('body'), /Something is not working/);
     await assert.rejects(h.panelApi.sendFeedback('open', 'bug', '', 'private-path'), /Invalid feedback area/);
+  } finally { h.dispose(); }
+});
+
+test('feedback too long for a prefilled link opens a short issue and leaves the full text on the clipboard', async () => {
+  const h = await activate();
+  try {
+    const text = '中文反馈'.repeat(1000);
+    assert.deepEqual({ ...await h.panelApi.sendFeedback('open', 'bug', text) }, { ok: true, copied: true });
+    assert.ok(h.externalUrls[0].length < 7000);
+    assert.match(new URL(h.externalUrls[0]).searchParams.get('body'), /clipboard/);
+    assert.ok(h.clipboard.includes(text));
+    assert.deepEqual({ ...await h.panelApi.sendFeedback('open', 'bug', 'Short.') }, { ok: true, copied: false });
   } finally { h.dispose(); }
 });
 

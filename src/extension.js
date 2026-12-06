@@ -1454,6 +1454,8 @@ async function activate(context) {
       account: accounts.length === 1 ? accounts[0].label : accounts.length ? '*' : ''
     };
   }
+  // GitHub rejects very long prefilled URLs; then the full text goes to the clipboard and the page opens with a hint.
+  const MAX_ISSUE_URL = 7000;
   async function sendFeedback(action, kind, text, area = '') {
     if (typeof text !== 'string' || text.length > 4000) throw new Error('Invalid feedback.');
     const draft = buildFeedbackDraft(kind, text, feedbackDiagnostics(), version, area);
@@ -1462,10 +1464,16 @@ async function activate(context) {
       return { ok: true };
     }
     if (action === 'open') {
-      if (await vscode.env.openExternal(vscode.Uri.parse(feedbackBrowserUrl(draft))) === false) {
+      let url = feedbackBrowserUrl(draft);
+      const copied = url.length > MAX_ISSUE_URL;
+      if (copied) {
+        await vscode.env.clipboard.writeText(draft.body);
+        url = feedbackBrowserUrl({ title: draft.title, body: '<!-- The full report is on your clipboard: paste it here. -->\n' });
+      }
+      if (await vscode.env.openExternal(vscode.Uri.parse(url)) === false) {
         throw new Error(L('Could not open the browser.', '无法打开浏览器。', 'Der Browser konnte nicht geöffnet werden.'));
       }
-      return { ok: true };
+      return { ok: true, copied };
     }
     if (action !== 'post') throw new Error('Unsupported feedback action.');
     const accounts = await githubAccounts();

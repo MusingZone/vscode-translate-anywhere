@@ -62,7 +62,9 @@ const STRINGS = {
     fbOpen: 'Open on GitHub', fbCopy: 'Copy', fbPost: 'Post as {0}', fbPostAny: 'Post with GitHub account',
     fbConfirm: 'This creates a public issue on GitHub as {0}.', fbConfirmAny: 'This creates a public issue with your GitHub account.',
     fbConfirmYes: 'Post publicly', fbCancel: 'Cancel', fbWorking: 'Working…',
+    fbBorrow: 'This borrows VS Code’s GitHub sign-in once, just to post the issue. Nothing is stored.',
     fbOpened: 'Opened in your browser — review it there, then submit.', fbCopied: 'Copied. Paste it into a new GitHub issue.',
+    fbOpenedCopied: 'Too long for a link: opened in your browser, with the full text on your clipboard to paste in.',
     fbPosted: 'Thank you — posted as #{0}.', fbView: 'View', fbNotPosted: 'Not posted. You can still open it on GitHub.'
   },
   zh: {
@@ -124,7 +126,9 @@ const STRINGS = {
     fbOpen: '在 GitHub 打开', fbCopy: '复制', fbPost: '以 {0} 发布', fbPostAny: '用 GitHub 账号发布',
     fbConfirm: '将以 {0} 在 GitHub 创建公开 Issue。', fbConfirmAny: '将用你的 GitHub 账号创建公开 Issue。',
     fbConfirmYes: '公开发布', fbCancel: '取消', fbWorking: '处理中…',
+    fbBorrow: '会借用一次 VS Code 的 GitHub 登录，仅用于发布这条 Issue，不做保存。',
     fbOpened: '已在浏览器打开，确认无误后提交即可。', fbCopied: '已复制，可粘贴到新的 GitHub Issue。',
+    fbOpenedCopied: '内容较长，已在浏览器打开，完整内容已复制，粘贴进去即可。',
     fbPosted: '谢谢！已发布为 #{0}。', fbView: '查看', fbNotPosted: '未发布。仍可在 GitHub 打开后提交。'
   },
   de: {
@@ -188,7 +192,9 @@ const STRINGS = {
     fbOpen: 'Auf GitHub öffnen', fbCopy: 'Kopieren', fbPost: 'Als {0} posten', fbPostAny: 'Mit GitHub-Konto posten',
     fbConfirm: 'Dies erstellt ein öffentliches Issue auf GitHub als {0}.', fbConfirmAny: 'Dies erstellt ein öffentliches Issue mit Ihrem GitHub-Konto.',
     fbConfirmYes: 'Öffentlich posten', fbCancel: 'Abbrechen', fbWorking: 'Wird ausgeführt…',
+    fbBorrow: 'Dafür wird die GitHub-Anmeldung von VS Code einmalig genutzt, nur zum Posten des Issues. Es wird nichts gespeichert.',
     fbOpened: 'Im Browser geöffnet – dort prüfen und absenden.', fbCopied: 'Kopiert. In ein neues GitHub-Issue einfügen.',
+    fbOpenedCopied: 'Zu lang für einen Link: im Browser geöffnet, der vollständige Text liegt zum Einfügen in der Zwischenablage.',
     fbPosted: 'Danke – als #{0} gepostet.', fbView: 'Ansehen', fbNotPosted: 'Nicht gepostet. Sie können es weiterhin auf GitHub öffnen.'
   }
 };
@@ -552,7 +558,7 @@ class SettingsPanel {
   <div class="muted">${s.fbAttached} <a id="fbDiagToggle" role="button" tabindex="0" aria-controls="fbDiag" aria-expanded="false">${s.fbShow}</a></div>
   <pre class="diag" id="fbDiag" hidden></pre>
   <div class="buttons" id="fbButtons"><button class="primary" id="fbOpen">${s.fbOpen}</button><button id="fbCopy">${s.fbCopy}</button><button id="fbPost" hidden></button></div>
-  <div class="confirm" id="fbConfirm" hidden><span id="fbConfirmText"></span>
+  <div class="confirm" id="fbConfirm" hidden><span id="fbConfirmText"></span><div class="muted">${s.fbBorrow}</div>
     <div class="buttons"><button class="primary" id="fbConfirmYes">${s.fbConfirmYes}</button><button id="fbConfirmNo">${s.fbCancel}</button></div></div>
   <div class="muted" id="fbStatus" role="status" aria-live="polite"></div>
 </details>
@@ -1027,7 +1033,7 @@ window.addEventListener('message', ({ data }) => {
     if (data.error) feedbackStatus(data.error);
     else if (!data.ok) feedbackStatus(data.cancelled ? S.fbNotPosted : '');
     else if (data.action === 'post') { feedbackStatus(fmt(S.fbPosted, data.number), data.url); $('feedbackText').value = ''; }
-    else feedbackStatus(data.action === 'copy' ? S.fbCopied : S.fbOpened);
+    else feedbackStatus(data.action === 'copy' ? S.fbCopied : data.copied ? S.fbOpenedCopied : S.fbOpened);
   }
   if (data.type === 'models') {
     $('fetchBtn').disabled = false;
