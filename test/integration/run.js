@@ -123,6 +123,8 @@ async function main() {
   }
   // --user-data-dir alone is not isolation: VS Code keeps the GitHub sign-in in ~/.vscode-shared, and an
   // instance whose safeStorage key cannot decrypt it deletes it, signing the user's real VS Code out.
+  // macOS: an empty HOME hides the login keychain and the test VS Code never exits (CI, 1.0.0); there
+  // --shared-data-dir alone keeps the sign-in out of reach.
   const sharedData = path.join(temp, 'shared-data');
   const home = path.join(temp, 'home');
   fs.mkdirSync(home);
@@ -132,7 +134,7 @@ async function main() {
     extensionDevelopmentPath: devRoot,
     extensionTestsPath: path.join(devRoot, 'test', 'integration', 'suite.js'),
     extensionTestsEnv: { TRANSLATE_ANYWHERE_PORT: process.env.TRANSLATE_ANYWHERE_PORT || '17865', IMT_STAGE: stage, IMT_USER_DATA: userData, IMT_APP_ROOT: appRoot, IMT_PRISTINE: JSON.stringify(pristine),
-      USERPROFILE: home, HOME: home },
+      ...(process.platform === 'darwin' ? {} : { USERPROFILE: home, HOME: home }) },
     launchArgs: [workspace, '--user-data-dir', userData, '--shared-data-dir', sharedData, '--extensions-dir', path.join(temp, 'extensions')]
   });
   try {
