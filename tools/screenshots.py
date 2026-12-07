@@ -3,7 +3,7 @@
 The pages are VS Code-styled demo pages and the bridge is mocked with canned translations, so the
 images are reproducible and contain no personal data. Output: docs/images/<lang>/*.png|gif.
 
-Usage: py -3.13 tools/screenshots.py            (needs node on PATH or NODE=... for the sidebar shot)
+Usage: py -3.13 tools/screenshots.py [--scenes-only]  (needs node on PATH for the sidebar shot)
 """
 import io
 import json
@@ -18,6 +18,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parent.parent
 ORIGIN = "http://imt.test"
 W, H = 880, 540
+AI_SOURCE = "AI · GPT-6 Luna"
 
 STYLE = """
 html{--vscode-font-family:'Segoe UI',system-ui,sans-serif;--vscode-editorWidget-background:#202020;--vscode-widget-border:#454545;
@@ -84,6 +85,146 @@ CHAT = f"""<!doctype html><html><head><meta charset="utf-8"><style>{STYLE}</styl
   <p id="c2">To translate the whole conversation, point at it and press the full-page key. Code blocks stay exactly as they are.</p>
  </div></div></div></div></div>{CURSOR}<script>{CURSOR_JS}</script></body></html>"""
 
+SCENE_STYLE = """
+body{background:#1f1f1f}
+.scene-tabs{height:36px;background:#181818;border-bottom:1px solid #333;display:flex;align-items:stretch}
+.scene-tab{padding:7px 18px;background:#1f1f1f;border-top:2px solid #3794ff;font-size:13px;color:#ddd}
+.toolbar{height:39px;background:#252526;border-bottom:1px solid #383838;display:flex;align-items:center;
+ gap:16px;padding:0 20px;color:#bbb;font-size:13px}
+.toolbar .address{background:#181818;border:1px solid #454545;border-radius:4px;padding:3px 12px;flex:1;color:#ccc}
+.pdf-bg{height:calc(100% - 76px);box-sizing:border-box;background:#33363b;padding-top:16px;overflow:hidden}
+.pdf-page{position:relative;width:610px;height:400px;margin:auto;background:#fff;color:#212121;overflow:hidden;
+ box-shadow:0 3px 14px #0007}
+.pdf-page canvas{position:absolute;inset:0}
+.pdf-page .text-layer{position:absolute;inset:0}
+.pdf-page .text-layer span{position:absolute;color:transparent;white-space:pre;font:17px Georgia,serif}
+.pdf-page .text-layer span::selection{background:rgba(40,110,210,.45)}
+.window-title{height:30px;box-sizing:border-box;display:flex;align-items:center;padding:0 12px;
+ background:#181818;border-bottom:1px solid #303030;color:#939393;font-size:12px}
+.window-title .brand{color:#61b6f7;font-size:17px;margin-right:12px}
+.window-title .title{flex:1;text-align:center}
+.window-title .window-controls{letter-spacing:8px;margin-left:20px}
+.shell{display:flex;height:calc(100vh - 30px)}
+.activity{width:46px;flex:none;background:#181818;border-right:1px solid #303030;display:flex;
+ flex-direction:column;align-items:center;gap:22px;padding-top:15px;box-sizing:border-box;color:#858585;font-size:19px}
+.activity .active{color:#e5e5e5}
+.rail{width:160px;flex:none;background:#181818;border-right:1px solid #303030;padding:15px 12px;box-sizing:border-box;color:#aaa}
+.rail-title{font-size:11px;letter-spacing:.07em;color:#bbb;margin-bottom:19px}
+.rail-label{font-size:11px;color:#777;margin:20px 0 7px}
+.rail-item{font-size:12px;padding:7px 8px;border-radius:4px;line-height:1.35}
+.rail-item.selected{background:#303031;color:#eee}
+.workspace{flex:1;min-width:0;background:#1f1f1f}
+.workspace .scene-tabs{height:36px}
+.chat-header{height:46px;box-sizing:border-box;border-bottom:1px solid #303030;display:flex;
+ align-items:center;padding:0 24px;font-size:13px;font-weight:600;color:#ddd}
+.chat-header .right{margin-left:auto;color:#999;font-weight:400}
+.conversation{padding:18px 30px;max-width:640px;margin:auto}
+.user-message{background:#303030;border-radius:9px;padding:10px 14px;margin:0 0 18px;font-size:14px;color:#eee}
+.assistant-label{display:flex;align-items:center;gap:9px;color:#ddd;font-size:13px;font-weight:600}
+.assistant-icon{width:22px;height:22px;border-radius:6px;background:#584b9d;color:white;text-align:center;line-height:22px}
+.answer{font-size:15px;line-height:1.65;color:#ddd}
+.answer p{margin:9px 0}
+.answer ul{margin:6px 0;padding-left:22px}
+.answer li{margin:3px 0}
+.composer{margin-top:22px;border:1px solid #535353;border-radius:8px;background:#262626;padding:10px 13px;
+ color:#919191;font-size:12px}
+.composer-footer{display:flex;justify-content:space-between;margin-top:12px;color:#aaa}
+.preview{padding:25px 38px;max-width:690px}
+.preview .eyebrow{font-size:11px;letter-spacing:.1em;color:#83baff;font-weight:600}
+.preview h1{font-size:27px;margin:5px 0 8px}
+.preview h2{font-size:18px;margin:22px 0 7px}
+.preview p{font-size:15px;line-height:1.7;margin:8px 0}
+.preview .lead{color:#b6b6b6}
+.preview .codebox{padding:10px 14px;background:#181818;border:1px solid #333;border-radius:6px;
+ font:13px/1.6 Consolas,monospace;color:#d4d4d4}
+.preview .codebox span{color:#a6d189}
+.browser-workspace{display:flex;flex-direction:column}
+.browser-page{flex:1;background:#f7f8fa;color:#293449;overflow:hidden}
+.site-nav{height:44px;display:flex;align-items:center;padding:0 38px;border-bottom:1px solid #e3e7ed;
+ background:#fff;font-size:12px;color:#687489}
+.site-nav strong{color:#283b59;font-size:14px;letter-spacing:.02em}
+.site-nav .links{margin-left:auto;word-spacing:20px}
+.article{padding:20px 50px;max-width:670px}
+.article .eyebrow{font-size:11px;font-weight:700;letter-spacing:.1em;color:#456cab}
+.article h1{font-size:27px;line-height:1.2;color:#23324a;margin:8px 0}
+.article .byline{font-size:12px;color:#7a8698;margin:0 0 12px}
+.article p{font-size:15px;line-height:1.7;color:#3d4b5e;margin:9px 0}
+.article h2{font-size:17px;color:#283952;border:0;margin:12px 0 5px;padding:0}
+.article .rule{height:3px;width:32px;background:#7297d5;border-radius:3px}
+.article ::selection{background:#b3d4ff;color:#20334f}
+"""
+
+SCENES = {
+    "/scene-chat": f"""<div class="window-title"><span class="brand">◈</span>File &nbsp; Edit &nbsp; View &nbsp; Go
+<span class="title">Agents</span><span class="window-controls">− □ ×</span></div>
+<div class="shell"><div class="activity"><span class="active">▤</span><span>⌕</span><span>⑂</span><span>▦</span></div>
+<aside class="rail"><div class="rail-title">AGENTS</div><div class="rail-item selected">＋ &nbsp; New session</div>
+<div class="rail-label">RECENT</div><div class="rail-item">Review a pull request</div>
+<div class="rail-item">Getting started</div></aside>
+<div class="workspace"><div class="chat-header">Review a pull request <span class="right">↗ &nbsp; ⋯</span></div>
+<div class="conversation interactive-session"><div class="monaco-list">
+<div class="interactive-item-container"><div class="user-message">What should I check before approving this change?</div></div>
+<div class="interactive-item-container"><div class="assistant-label"><span class="assistant-icon">✦</span> Assistant</div>
+<div class="rendered-markdown answer"><p>Here are a few things worth checking:</p>
+<ul><li>Understand the purpose and scope of the change.</li>
+<li id="scene-text">Review the tests and look for edge cases.</li>
+<li>Leave clear, actionable feedback for the author.</li></ul>
+<p>Once those look good, you can approve the pull request.</p></div></div></div>
+<div class="composer">Ask a follow-up question<div class="composer-footer"><span>Agent &nbsp; · &nbsp; Auto</span><span>↑</span></div></div>
+</div></div></div>""",
+    "/scene-markdown": f"""<div id="vscode-markdown-preview-data"></div>
+<div class="window-title"><span class="brand">◈</span>File &nbsp; Edit &nbsp; View &nbsp; Go
+<span class="title">reading-notes — Visual Studio Code</span><span class="window-controls">− □ ×</span></div>
+<div class="shell"><div class="activity"><span class="active">▤</span><span>⌕</span><span>⑂</span><span>▦</span></div>
+<aside class="rail"><div class="rail-title">EXPLORER</div><div class="rail-label">⌄ &nbsp; READING-NOTES</div>
+<div class="rail-item selected">▤ &nbsp; README.md</div><div class="rail-item">▤ &nbsp; guide.md</div>
+<div class="rail-label">OUTLINE</div><div class="rail-item">Getting started</div><div class="rail-item">Before you begin</div></aside>
+<div class="workspace"><div class="scene-tabs"><div class="scene-tab">▤ &nbsp; Preview README.md</div></div>
+<div class="preview"><div class="eyebrow">PROJECT GUIDE</div><h1>Getting started</h1>
+<p class="lead">Everything you need to make your first contribution.</p>
+<h2>Before you begin</h2>
+<p id="scene-text">Read the contribution guide and run the tests before submitting your changes.</p>
+<h2>Run the project</h2><div class="codebox"><span>$</span> npm install<br><span>$</span> npm test</div>
+<p class="lead">Questions? Open an issue and we'll be happy to help.</p></div></div></div>""",
+    "/scene-browser": f"""<div class="window-title"><span class="brand">◈</span>File &nbsp; Edit &nbsp; View &nbsp; Go
+<span class="title">reading-notes — Visual Studio Code</span><span class="window-controls">− □ ×</span></div>
+<div class="shell"><div class="activity"><span>▤</span><span>⌕</span><span>⑂</span><span>▦</span></div>
+<div class="workspace browser-workspace"><div class="scene-tabs"><div class="scene-tab">◎ &nbsp; Reading guide</div></div>
+<div class="toolbar">‹ &nbsp; › &nbsp; ↻ <div class="address">file:///workspace/reading-guide.html</div> ⋯</div>
+<div class="browser-page"><div class="site-nav"><strong>◈ &nbsp; FIELD NOTES</strong><span class="links">Guides &nbsp; Resources &nbsp; About</span></div>
+<article class="article"><div class="eyebrow">DESIGN &nbsp; / &nbsp; ACCESSIBILITY</div>
+<h1>Designing for everyone</h1><p class="byline">A practical guide &nbsp; · &nbsp; 5 min read</p><div class="rule"></div>
+<p>Thoughtful documentation helps people understand and use what you build.</p>
+<h2>Make the page easy to navigate</h2>
+<p id="scene-text">Clear headings help readers find their way.</p>
+<p>Small improvements can make the reading experience better for everyone.</p></article></div></div></div>""",
+    "/scene-pdf": f"""<div class="window-title"><span class="brand">◈</span>File &nbsp; Edit &nbsp; View &nbsp; Go
+<span class="title">reading-notes — Visual Studio Code</span><span class="window-controls">− □ ×</span></div>
+<div class="shell"><div class="activity"><span>▤</span><span>⌕</span><span>⑂</span><span>▦</span></div>
+<div class="workspace"><div class="scene-tabs"><div class="scene-tab">▤ &nbsp; reading-notes.pdf</div></div>
+<div class="toolbar">PDF Viewer <span style="margin:auto">‹ &nbsp; 1 / 3 &nbsp; › &nbsp;&nbsp; − &nbsp; 100% &nbsp; ＋</span> ⋯</div>
+<div class="pdf-bg"><div class="pdf-page"><canvas width="1220" height="840" style="width:610px;height:420px"></canvas>
+<div class="text-layer"><span id="scene-text" style="left:72px;top:201px">vocabulary</span></div></div></div></div></div>
+<script>
+const ctx = document.querySelector('canvas').getContext('2d');
+ctx.scale(2, 2);
+ctx.fillStyle = '#20252b'; ctx.font = 'bold 25px Georgia'; ctx.fillText('A guide to reading well', 72, 85);
+ctx.fillStyle = '#68717d'; ctx.font = '13px Segoe UI'; ctx.fillText('READING NOTES  /  01', 72, 120);
+ctx.fillStyle = '#29313a'; ctx.font = '17px Georgia';
+ctx.fillText('Reading regularly helps you discover new ideas.', 72, 177);
+ctx.fillText('vocabulary grows when you meet words in context.', 72, 216);
+ctx.fillText('Take notes and revisit the passages that matter.', 72, 255);
+ctx.fillStyle = '#999'; ctx.font = '12px Segoe UI'; ctx.fillText('1', 302, 388);
+</script>""",
+}
+
+for route, content in SCENES.items():
+    SCENES[route] = (f'<!doctype html><html><head><meta charset="utf-8"><style>{STYLE}{SCENE_STYLE}</style>'
+                     f'</head><body>{content}{CURSOR}<script>{CURSOR_JS}</script></body></html>')
+SCENES["/scene-pdf-container"] = ('<!doctype html><html><body style="margin:0">'
+                                  '<iframe id="active-frame" src="/scene-pdf" '
+                                  'style="border:0;width:100vw;height:100vh"></iframe></body></html>')
+
 DICT = {
     "vocabulary": {"phonetic": "vəˈkæbjələri", "translation": "n. 词汇；词汇量；词汇表"},
 }
@@ -109,12 +250,22 @@ AI = {
         "选中这条回答中的任意一句再指向小红点，无需离开 Chat 就能看到译文。",
     "To translate the whole conversation, point at it and press the full-page key. Code blocks stay exactly as they are.":
         "要翻译整个对话，把鼠标移到对话上并按下全文快捷键。代码块保持原样。",
+    "Review the tests and look for edge cases before approving the change.":
+        "批准更改前，请检查测试并留意边界情况。",
+    "Review the tests and look for edge cases.":
+        "检查测试并留意边界情况。",
+    "Read the contribution guide and run the tests before submitting your changes.":
+        "提交更改前，请阅读贡献指南并运行测试。",
+    "Clear headings help readers find their way.":
+        "清晰的标题能帮助读者找到所需内容。",
 }
 
 
 def handler(lang):
     def handle(route):
         url = route.request.url[len(ORIGIN):]
+        if url in SCENES:
+            return route.fulfill(status=200, content_type="text/html", body=SCENES[url])
         if url in ("/tour", "/chat"):
             return route.fulfill(status=200, content_type="text/html", body=TOUR if url == "/tour" else CHAT)
         body = json.loads(route.request.post_data or "{}")
@@ -130,7 +281,7 @@ def handler(lang):
             translation = AI.get(text, AI.get(text.rstrip(".")))
             if translation is None:
                 print("screenshots.py: no canned translation for", repr(text), file=sys.stderr)
-            data = {"translation": translation or "（译文）", "source": "AI · GPT-6 Luna"}
+            data = {"translation": translation or "（译文）", "source": AI_SOURCE}
         elif url == "/vocab":
             data = {"saved": False}
         else:
@@ -214,7 +365,7 @@ def drag_select(rec, page, box):
     rec.hold(250)
 
 
-def open_page(browser, lang, path, workbench=False, scale=1):
+def open_page(browser, lang, path, workbench=False, scale=1, browser_scope=False):
     page = browser.new_page(viewport={"width": W, "height": H}, device_scale_factor=scale)
     page.route(ORIGIN + "/**", handler(lang))
     page.goto(ORIGIN + path)
@@ -222,7 +373,10 @@ def open_page(browser, lang, path, workbench=False, scale=1):
     ui = ui[:ui.rindex("if (typeof module")]
     if workbench:
         ui = ui.replace("location.protocol === 'vscode-file:'", "true")
-    page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': ORIGIN, 'token': 't'})});")
+    config = {"endpoint": ORIGIN, "token": "t"}
+    if browser_scope:
+        config["browser"] = True
+    page.add_script_tag(content=f"({ui})({json.dumps(config)});")
     page.wait_for_timeout(300)
     page.mouse.move(W - 60, H - 40)
     return page
@@ -258,14 +412,12 @@ def render(browser, lang, out):
     rec.move(*dot_center(page))
     popup(page, "词汇")
     rec.hold(1700)
-    still(page, out / "dictionary.png")
     dismiss(rec, page)
 
     drag_select(rec, page, word_box(page, "p2", "Select a whole sentence and point at the red dot, and the AI engine translates it in context."))
     rec.move(*dot_center(page))
     popup(page, "上下文")
     rec.hold(2000)
-    still(page, out / "ai-translation.png")
     dismiss(rec, page)
 
     p3 = word_box(page, "p3", "the translation appears")
@@ -273,31 +425,61 @@ def render(browser, lang, out):
     rec.hold(250)
     rec.key("Alt+Z", "document.querySelector('#p3 .imt-trans')?.textContent.includes('原处')")
     rec.hold(1900)
-    still(page, out / "paragraph.png")
     rec.key("Alt+Z")
     rec.hold(400)
 
     rec.key("Alt+W", "document.getElementById('title').textContent.includes('导览')")
     page.wait_for_timeout(300)
     rec.hold(2600)
-    still(page, out / "full-page.png")
     rec.key("Alt+W")
     rec.hold(900)
     rec.save(out / "demo.gif")
     page.close()
 
-    # Chat: a sentence in an assistant answer, translated by AI automatically.
-    page = open_page(browser, lang, "/chat", workbench=True, scale=2)
-    box = word_box(page, "c1", "Select any sentence in this answer and point at the red dot; the translation appears without leaving Chat.")
-    page.mouse.move(box["x0"], box["y0"])
-    page.mouse.down()
-    page.mouse.move(box["x1"], box["y1"], steps=12)
-    page.mouse.up()
-    page.mouse.move(*dot_center(page), steps=5)
-    popup(page, "Chat")
-    page.wait_for_timeout(150)
-    still(page, out / "chat.png")
-    page.close()
+    if lang == "en":
+        # The website and its social preview use this separate Chat screenshot.
+        page = open_page(browser, lang, "/chat", workbench=True, scale=2)
+        box = word_box(page, "c1", "Select any sentence in this answer and point at the red dot; the translation appears without leaving Chat.")
+        page.mouse.move(box["x0"], box["y0"])
+        page.mouse.down()
+        page.mouse.move(box["x1"], box["y1"], steps=12)
+        page.mouse.up()
+        page.mouse.move(*dot_center(page), steps=5)
+        popup(page, "Chat")
+        page.wait_for_timeout(150)
+        still(page, out / "chat.png")
+        page.close()
+
+
+def render_scenes(browser, lang, out):
+    out.mkdir(parents=True, exist_ok=True)
+    scenes = [
+        ("chat-agents", "/scene-chat", "Review the tests and look for edge cases.", "边界情况", True),
+        ("markdown-preview", "/scene-markdown", None, "贡献指南", False),
+        ("integrated-browser", "/scene-browser", "Clear headings help readers find their way.", "清晰的标题", False),
+        ("pdf-viewer", "/scene-pdf-container", "vocabulary", "词汇", False),
+    ]
+    for name, route, selection, expected, workbench in scenes:
+        page = open_page(browser, lang, route, workbench=workbench, scale=2, browser_scope=name == "integrated-browser")
+        document = page.frame(url=ORIGIN + "/scene-pdf") if name == "pdf-viewer" else page
+        if selection:
+            box = word_box(document, "scene-text", selection)
+            page.mouse.move(box["x0"], box["y0"])
+            page.mouse.down()
+            page.mouse.move(box["x1"], box["y1"], steps=12)
+            page.mouse.up()
+            page.mouse.move(*dot_center(document), steps=5)
+            popup(document, expected)
+            if name != "pdf-viewer":
+                assert AI_SOURCE in document.locator(".imt-panel:not([hidden])").inner_text(), name
+        else:
+            box = word_box(page, "scene-text", "contribution guide")
+            page.mouse.move(box["x0"], box["y0"])
+            page.keyboard.press("Alt+Z")
+            page.wait_for_function(
+                "expected => document.querySelector('#scene-text .imt-trans')?.textContent.includes(expected)", arg=expected)
+        still(page, out / f"scene-{name}.png")
+        page.close()
 
 
 def sidebar(lang, out):
@@ -311,14 +493,20 @@ def sidebar(lang, out):
 
 
 def main():
+    if any(arg != "--scenes-only" for arg in sys.argv[1:]):
+        raise SystemExit("Usage: screenshots.py [--scenes-only]")
+    scenes_only = "--scenes-only" in sys.argv[1:]
     targets = [("en", ROOT / "docs" / "images" / "en"), ("zh-cn", ROOT / "docs" / "images" / "zh-CN")]
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=True)
         for lang, out in targets:
-            render(browser, lang, out)
+            if not scenes_only:
+                render(browser, lang, out)
+            render_scenes(browser, lang, out)
         browser.close()
-    for lang, out in targets:
-        sidebar(lang, out)
+    if not scenes_only:
+        for lang, out in targets:
+            sidebar(lang, out)
     for _, out in targets:
         for f in sorted(out.iterdir()):
             print(f"{f.relative_to(ROOT)}  {f.stat().st_size / 1024:.0f} KB")

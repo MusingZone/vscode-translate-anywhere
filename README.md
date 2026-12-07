@@ -12,7 +12,7 @@ Translate what you read in VS Code: **Chat**, the **Agents window**, **Markdown 
 
 <picture><img src="docs/images/en/demo.gif" alt="Look up a word, translate a sentence, a paragraph and the whole page" width="100%"></picture>
 
-> Inspired by the reading experience of the [Immersive Translate](https://chromewebstore.google.com/detail/immersive-translate-ai-we/bpoadfkcbjbfhfodiogcnhhhpibjhbnh) browser extension. Not affiliated with or endorsed by it. The screenshots are rendered from the extension's real UI on demo pages.
+> Inspired by the reading experience of the [Immersive Translate](https://chromewebstore.google.com/detail/immersive-translate-ai-we/bpoadfkcbjbfhfodiogcnhhhpibjhbnh) browser extension. Not affiliated with or endorsed by it. Images use the extension's real UI on simulated pages with example translations, not screenshots of actual VS Code windows.
 
 ## Features
 
@@ -21,16 +21,22 @@ Translate what you read in VS Code: **Chat**, the **Agents window**, **Markdown 
 | **Select & hover** | Select text, then hover the red dot. Words use the offline dictionary; anything else uses the selected engine. Click ☆ to save the entry to your vocabulary book. |
 | **Paragraph translation** | Hover a paragraph and press the paragraph key (**Alt+Z** by default). Press again to remove the translation. |
 | **Full-page translation** | Press the full-page key (**Alt+W** by default) to translate the Chat conversation, preview or page you are working in; press again to restore. Show the translation only (default) or both languages. |
-| **Other extensions too** | Any extension page built on a webview (dashboards, sidebar views, custom editors such as a PDF viewer) works like a built-in page. No per-extension setup. |
+| **Other extensions too** | Translate content in extension webviews, including dashboards, sidebar views and custom editors. Selectable PDF text can be looked up; invisible text layers are not translated in place. |
 | **Your choice of engine** | AI, a free public Online service, or the offline dictionary only. See [Translation engines](#translation-engines). |
 | **Markdown as preview** | One click in the sidebar makes `.md` files open as a rendered preview by default; one more click undoes it. |
 | **Your languages** | 20 target languages. The interface is in English, Simplified Chinese or German and follows VS Code by default. |
 
-| Dictionary | AI translation |
+### See it in context
+
+Click an image to see it full size.
+
+| Chat & Agents window | Markdown preview |
 | --- | --- |
-| <picture><img src="docs/images/en/dictionary.png" alt="Dictionary popup" width="400"></picture> | <picture><img src="docs/images/en/ai-translation.png" alt="AI popup" width="400"></picture> |
-| **Chat** | **Full page** |
-| <picture><img src="docs/images/en/chat.png" alt="Chat" width="400"></picture> | <picture><img src="docs/images/en/full-page.png" alt="Full page" width="400"></picture> |
+| <a href="docs/images/en/scene-chat-agents.png"><img src="docs/images/en/scene-chat-agents.png" alt="Example Chat answer with a selected sentence and translation popup" width="400"></a> | <a href="docs/images/en/scene-markdown-preview.png"><img src="docs/images/en/scene-markdown-preview.png" alt="Example Markdown preview with a translated paragraph" width="400"></a> |
+| Select a sentence in an answer. | Translate a paragraph in place. |
+| **Integrated browser: local HTML** | **PDF viewer** |
+| <a href="docs/images/en/scene-integrated-browser.png"><img src="docs/images/en/scene-integrated-browser.png" alt="Example local HTML page in the integrated browser with a translation popup" width="400"></a> | <a href="docs/images/en/scene-pdf-viewer.png"><img src="docs/images/en/scene-pdf-viewer.png" alt="Example PDF viewer with a selected word and dictionary popup" width="400"></a> |
+| Read and translate without leaving VS Code. | Look up selectable text; invisible text layers are not translated in place. |
 
 <details>
 <summary><b>Where it works</b></summary>

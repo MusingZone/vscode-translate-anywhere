@@ -12,7 +12,7 @@
 
 <picture><img src="docs/images/zh-CN/demo.gif" alt="查单词、翻译句子、段落和整页" width="100%"></picture>
 
-> 灵感来自浏览器扩展[沉浸式翻译](https://chromewebstore.google.com/detail/immersive-translate-ai-we/bpoadfkcbjbfhfodiogcnhhhpibjhbnh)的阅读体验，与其没有任何关联，也未获其认可。截图由扩展的真实界面在演示页面上渲染生成。
+> 灵感来自浏览器扩展[沉浸式翻译](https://chromewebstore.google.com/detail/immersive-translate-ai-we/bpoadfkcbjbfhfodiogcnhhhpibjhbnh)的阅读体验，与其没有任何关联，也未获其认可。图片由扩展的真实界面在模拟页面上渲染，使用示例译文，并非真实 VS Code 窗口截图。
 
 ## 功能
 
@@ -21,16 +21,22 @@
 | **划词悬停翻译** | 划选文字后把鼠标移到红点上。单词查离线词典，其余内容使用所选引擎。点击 ☆ 可收藏到生词本。 |
 | **段落翻译** | 鼠标停在段落上按段落快捷键（默认 **Alt+Z**），再按一次移除译文。 |
 | **全文翻译** | 按全文快捷键（默认 **Alt+W**）翻译当前所在的 Chat 对话、预览或页面，再按一次恢复原文。可选「仅译文」（默认）或「原文译文对照」。 |
-| **其他扩展也能翻** | 任何基于 Webview 的扩展页面（仪表盘、侧边栏视图、PDF 查看器等自定义编辑器）都和内置页面一样可用，无需逐个配置。 |
+| **其他扩展也能翻** | 支持扩展的 Webview 页面，包括仪表盘、侧边栏视图和自定义编辑器。PDF 中可选文字可以划词查询；不可见文字层不做原位翻译。 |
 | **翻译引擎任你选** | AI、公开免费的在线翻译，或仅用离线词典。见[翻译引擎](#翻译引擎)。 |
 | **Markdown 默认预览** | 在侧边栏一键让 `.md` 文件默认以渲染后的预览打开，再点一次即可撤销。 |
 | **多语言** | 20 种目标语言；界面支持英文、简体中文和德文，默认跟随 VS Code。 |
 
-| 词典释义 | AI 翻译 |
+### 使用场景
+
+点击图片可查看大图。
+
+| Chat 对话与 Agents 窗口 | Markdown 预览 |
 | --- | --- |
-| <picture><img src="docs/images/zh-CN/dictionary.png" alt="词典弹窗" width="400"></picture> | <picture><img src="docs/images/zh-CN/ai-translation.png" alt="AI 弹窗" width="400"></picture> |
-| **Chat 对话** | **全文翻译** |
-| <picture><img src="docs/images/zh-CN/chat.png" alt="Chat" width="400"></picture> | <picture><img src="docs/images/zh-CN/full-page.png" alt="全文翻译" width="400"></picture> |
+| <a href="docs/images/zh-CN/scene-chat-agents.png"><img src="docs/images/zh-CN/scene-chat-agents.png" alt="示例 Chat 回答中划选句子并显示翻译弹窗" width="400"></a> | <a href="docs/images/zh-CN/scene-markdown-preview.png"><img src="docs/images/zh-CN/scene-markdown-preview.png" alt="示例 Markdown 预览中的原位段落翻译" width="400"></a> |
+| 划选回答中的句子查看译文。 | 在预览中原位翻译段落。 |
+| **内嵌浏览器：本地 HTML** | **PDF 查看器** |
+| <a href="docs/images/zh-CN/scene-integrated-browser.png"><img src="docs/images/zh-CN/scene-integrated-browser.png" alt="示例内嵌浏览器本地 HTML 页面及翻译弹窗" width="400"></a> | <a href="docs/images/zh-CN/scene-pdf-viewer.png"><img src="docs/images/zh-CN/scene-pdf-viewer.png" alt="示例 PDF 查看器中划选单词并显示词典弹窗" width="400"></a> |
+| 不离开 VS Code 阅读和翻译网页。 | 查询可选文字；不可见文字层不做原位翻译。 |
 
 <details>
 <summary><b>支持的页面</b></summary>
