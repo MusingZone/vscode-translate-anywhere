@@ -2,8 +2,10 @@
 const http = require('node:http');
 const { timingSafeEqual } = require('node:crypto');
 const { ONLINE_PROVIDERS } = require('./online');
+const { AREAS, ERROR_CODES, sanitizeErrorDetail } = require('./feedback');
 
-const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/online/revoke', '/handover']);
+const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/revoke', '/handover']);
+const ERROR_CODE_SET = new Set(ERROR_CODES);
 
 // Overridable only so integration tests can run next to an everyday VS Code window.
 const PORT = Number(process.env.TRANSLATE_ANYWHERE_PORT) || 17865;
@@ -13,9 +15,10 @@ function allowedOrigin(origin) {
 }
 
 function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), onTip = () => {},
-  onRevokeOnline, onHandover, onError = () => {}, port = PORT }) {
+  onRevokeOnline, onHandover, onFeedback = () => {}, onError = () => {}, port = PORT }) {
   // Last mouse press in any VS Code page (workbench or webview), so a popup open in one page closes on a click in another.
   let lastPointer = { time: 0, source: '' };
+  let lastAcceptedFeedback = -Infinity;
   const handleRequest = async (req, res) => {
     const origin = req.headers.origin;
     const cors = () => allowedOrigin(origin) ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
@@ -79,7 +82,16 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
           return reply(400, { error: 'Invalid version' });
         }
         if (body.focus !== undefined && typeof body.focus !== 'boolean') return reply(400, { error: 'Invalid focus flag' });
-        const accepted = onHandover ? !!onHandover(body.version) : false;
+        const hasBuild = body.uiHash !== undefined || body.runtimeStartedAt !== undefined;
+        if (hasBuild && (typeof body.uiHash !== 'string' || !/^[0-9a-f]{8,64}$/i.test(body.uiHash) ||
+            !Number.isSafeInteger(body.runtimeStartedAt) || body.runtimeStartedAt <= 0)) {
+          return reply(400, { error: 'Invalid runtime identity' });
+        }
+        const requester = hasBuild ? {
+          version: body.version, uiHash: body.uiHash.toLowerCase(), runtimeStartedAt: body.runtimeStartedAt,
+          ...(body.focus !== undefined ? { focus: body.focus } : {})
+        } : body.version;
+        const accepted = onHandover ? !!onHandover(requester) : false;
         return reply(200, { handover: accepted });
       }
       if (req.url === '/pointer') {
@@ -92,6 +104,20 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         if (!['shown', 'dismissed', 'tried', 'used'].includes(body.action)) return reply(400, { error: 'Unknown tip action' });
         onTip(body.action);
         return reply(200, { ok: true });
+      }
+      if (req.url === '/feedback') {
+        if (!ERROR_CODE_SET.has(body.code)) return reply(400, { error: 'Invalid error code' });
+        if (body.area !== undefined && (typeof body.area !== 'string' || !Object.hasOwn(AREAS, body.area))) {
+          return reply(400, { error: 'Invalid feedback area' });
+        }
+        if (typeof body.detail !== 'string') return reply(400, { error: 'Invalid error detail' });
+        const now = Date.now();
+        if (now - lastAcceptedFeedback < 2000) return reply(200, { queued: false });
+        lastAcceptedFeedback = now;
+        const payload = { code: body.code, detail: sanitizeErrorDetail(body.detail.slice(0, 300)) };
+        if (body.area !== undefined) payload.area = body.area;
+        await onFeedback(payload);
+        return reply(200, { queued: true });
       }
       if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1200) {
         return reply(400, { error: 'Select between 1 and 1200 characters' });

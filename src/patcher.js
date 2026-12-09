@@ -123,10 +123,10 @@ async function withPatchLock(stateFolder, action, { timeoutMs = 600000, staleMs 
   }
 }
 
-// The injected config identifies the runtime by content, not by extension version, so releases that leave the
-// runtime unchanged do not rewrite VS Code's files (no administrator prompt, no reload).
-const patchConfig = ({ endpoint, token, runtime }) => ({
-  endpoint, token, uiHash: digest(runtime).slice(0, 16)
+// The injected config identifies patched content by hash, while package version is included separately for
+// user-facing stale-version decisions. Releases that leave the runtime unchanged do not rewrite VS Code files.
+const patchConfig = ({ endpoint, token, runtime, version }) => ({
+  endpoint, token, uiHash: digest(runtime).slice(0, 16), ...(version ? { version } : {})
 });
 
 // True when this installation's patched files were written after `since` (ms), i.e. a renderer started before

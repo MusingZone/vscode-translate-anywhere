@@ -52,7 +52,7 @@ def state(provider="vscode", lang="en"):
     presets = json.loads(from_providers.stdout)
     preset = presets.get(provider)
     return {
-        "version": "0.3.0", "uiLanguage": lang,
+        "version": "0.3.0", "uiLanguage": lang, "problemBadgeEnabled": True,
         "integration": {"enabled": True, "status": "Active (VS Code 1.144.1)"},
         "targetLanguage": "zh-CN",
         "languages": [{"code": "zh-CN", "label": "简体中文"}, {"code": "zh-TW", "label": "繁體中文"}, {"code": "ja", "label": "日本語"}, {"code": "en", "label": "English"}],
@@ -130,7 +130,7 @@ def main():
                 if page.evaluate(expression):
                     return
                 page.wait_for_timeout(50)
-            raise AssertionError("timed out waiting for " + expression)
+            raise AssertionError("timed out waiting for " + expression + ("; page errors: " + repr(errors) if errors else ""))
 
         wait("window.__posted.some(function (m) { return m.type === 'ready'; })")
 
@@ -138,6 +138,21 @@ def main():
         wait("document.getElementById('version').textContent === 'v0.3.0'")
         posted()
         assert not page.is_visible("#feedbackText")
+        first_prefill = {"kind": "bug", "area": "browser", "text": "Error: ai-failed - demo failure\nWhat I was doing: "}
+        post({"type": "state", "state": state("vscode", lang), "focus": "feedbackText", "prefill": first_prefill})
+        wait("!document.getElementById('feedbackText').hidden && document.getElementById('feedbackSec').open")
+        assert page.input_value("#feedbackText") == first_prefill["text"]
+        assert page.input_value("#fbArea") == "browser"
+        assert page.get_attribute("[data-kind='bug']", "aria-checked") == "true"
+        assert page.inner_text("#fbStatus") == STRINGS[lang].get("fbPrefilled", STRINGS["en"]["fbPrefilled"])
+        assert any(m.get("type") == "feedbackPrefilled" for m in posted())
+        page.fill("#feedbackText", "Keep this user draft")
+        post({"type": "state", "state": state("vscode", lang), "prefill": {"kind": "bug", "area": "selection", "text": "Error: lookup-failed - second failure\nWhat I was doing: "}})
+        wait("document.getElementById('feedbackText').value.includes('second failure')")
+        assert page.input_value("#feedbackText") == "Keep this user draft\nError: lookup-failed - second failure"
+        posted()
+        page.fill("#feedbackText", "")
+        page.click("#feedbackSec > summary")
         page.click("#feedbackSec > summary")
         wait("window.__posted.some(m => m.type === 'feedbackInfo')")
         posted()
@@ -151,11 +166,48 @@ def main():
         wait("!document.getElementById('fbOpen').disabled")
         post({"type": "feedbackInfo", "diagnostics": "{}", "account": "example"})
         wait("!document.getElementById('fbPost').hidden")
+        assert page.get_attribute("#fbPost", "class") == "primary"
+        assert page.eval_on_selector("#fbButtons", "e => [...e.children].map(x => x.id)[0]") == "fbPost"
         page.click("#fbPost")
         assert posted() == [], "posting requires the inline public-issue confirmation"
         assert page.is_visible("#fbConfirm")
         page.click("#fbConfirmNo")
         assert not page.is_visible("#fbConfirm")
+        problem_state = state("vscode", lang)
+        problem_state["problems"] = {"count": 2, "total": 2, "unseenThrough": 7,
+            "latest": {"code": "extension-error", "detail": "TypeError: x is undefined", "count": 3}}
+        post({"type": "state", "state": problem_state})
+        wait("!document.getElementById('fbProblems').hidden")
+        assert page.inner_text("#fbBadge") == "2"
+        friendly = STRINGS[lang].get("problemLabels", STRINGS["en"]["problemLabels"])["extension-error"]
+        assert friendly in page.inner_text("#fbProblemsText") and "?3" in page.inner_text("#fbProblemsText")
+        assert "extension-error" not in page.inner_text("#fbProblemsText")
+        assert "extension-error - TypeError: x is undefined" == page.get_attribute("#fbProblemsText", "title")
+        assert not page.is_visible("#fbBadgeOffLine")
+        posted()
+        page.focus("#fbProblemsUse")
+        page.keyboard.press("Enter")
+        assert posted() == [{"type": "reportProblem"}]
+        page.click("#fbProblemsDisable")
+        assert posted() == [{"type": "setProblemBadge", "enabled": False}]
+        assert not page.is_visible("#fbBadge") and page.is_visible("#fbBadgeOffLine")
+        off_state = state("vscode", lang)
+        off_state["problemBadgeEnabled"] = False
+        off_state["problems"] = {**problem_state["problems"], "count": 0}
+        post({"type": "state", "state": off_state})
+        wait("!document.getElementById('fbBadgeOffLine').hidden")
+        assert page.is_visible("#fbProblems") and not page.is_visible("#fbBadge")
+        page.click("#fbProblemsEnable")
+        assert posted() == [{"type": "setProblemBadge", "enabled": True}]
+        seen_state = state("vscode", lang)
+        seen_state["problems"] = {**problem_state["problems"], "count": 0, "unseenThrough": 0}
+        post({"type": "state", "state": seen_state})
+        wait("document.getElementById('fbBadge').hidden")
+        assert page.is_visible("#fbProblems") and not page.is_visible("#fbBadgeOffLine")
+        page.click("#fbProblemsIgnore")
+        assert posted() == [{"type": "dismissProblems"}]
+        assert not page.is_visible("#fbProblems") and not page.is_visible("#fbBadge")
+        post({"type": "state", "state": state("vscode", lang)})
         page.click("#feedbackSec > summary")
         posted()
         assert page.is_visible("#vscodeAI") and not page.is_visible("#httpAI")
@@ -164,6 +216,12 @@ def main():
         assert page.eval_on_selector("#modelId", "s => s.value") == ""
         assert page.eval_on_selector_all("#modelId optgroup", "g => g.length") == 2
         assert page.is_visible("#chooseHint") and not page.is_visible("#accessInfo")
+        no_model = state("vscode", lang)
+        no_model["vscodeModels"] = []
+        post({"type": "state", "state": no_model})
+        wait("!document.getElementById('noModels').hidden")
+        assert page.inner_text("#noModels") == STRINGS[lang].get("noModels", STRINGS["en"]["noModels"])
+        post({"type": "state", "state": state("vscode", lang)})
         assert page.is_visible("#tryBtn") and page.is_visible("#mdSet") and not page.is_visible("#mdUndo")
         # Vocabulary: five shown, the rest folded inline; the full-list link only when the host sent fewer than exist.
         assert page.eval_on_selector_all("#vocabList li", "l => l.length") == 5 and "serendipity" in page.inner_text("#vocabList")
@@ -330,7 +388,7 @@ def main():
         post({"type": "state", "state": state("vscode", lang), "focus": "modelId"})
         wait("document.activeElement && document.activeElement.id === 'modelId'")
         assert page.evaluate("document.querySelector(\"details[data-sec='ai']\").open")
-        assert {"type": "focused"} in posted()
+        assert {"type": "focused", "target": "modelId"} in posted()
 
         # The German block also appears once a German word has been looked up.
         s = state("vscode", lang)

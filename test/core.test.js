@@ -13,6 +13,7 @@ const { patchSources, applyPatch, restorePatch, inspectInstallation, pathsFor, w
 const ui = require('../src/ui');
 const { Vocabulary, mergeVocabulary } = require('../src/vocabulary');
 const { installBrowserRelay } = require('../src/browser-relay');
+const { createProblemNotifier } = require('../src/feedback');
 
 const vscodeChecksum = text => crypto.createHash('sha256').update(text).digest('base64').replace(/=+$/, '');
 const fixture = () => {
@@ -158,6 +159,7 @@ test('applying the renderer relay restores legacy main-process and preload patch
 test('renderer-only BrowserView relay streams AI, validates capabilities and cancels', async () => {
   const token = 'relay-secret';
   let cancelled = false;
+  const relayFeedback = [];
   const server = await createBridge({
     token, port: 0, isEnabled: () => true,
     getStatus: () => ({ version: 'test', settings: { translationEngine: 'ai' } }),
@@ -177,6 +179,7 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
       onDelta('hello');
       return Promise.resolve({ translation: '你好', source: 'test model' });
     },
+    onFeedback: payload => relayFeedback.push(payload),
     onError: () => {}
   });
   class FakeCdp {
@@ -312,6 +315,10 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
     assert.deepEqual(JSON.parse(Buffer.from(lookup.body, 'base64')), {
       found: true, translation: '译:fox', source: 'test dictionary'
     });
+    request('feedback', '/feedback', '{"code":"lookup-failed","area":"browser","detail":"relay failure"}');
+    await waitFor(() => cdp.replies.some(reply => reply.id === 'feedback' && reply.type === 'complete'),
+      'feedback response did not complete');
+    assert.equal(relayFeedback[0].code, 'lookup-failed');
     request('ai', '/ai', '{"text":"hello"}');
     await waitFor(() => cdp.replies.some(reply => reply.id === 'ai' && reply.type === 'end'),
       'AI stream did not finish');
@@ -414,6 +421,30 @@ test('only the self-contained Translate Anywhere webview starts in worker-free m
 
   const source = originals.webview.replace('const disableServiceWorker =', 'const unknownWorkerOption =');
   assert.throws(() => patchSources({ ...originals, webview: source }, ui.toString(), config), /service-worker layout/);
+});
+
+test('problem notifications are budgeted per background code while direct actions stay immediate', async () => {
+  let owner = false;
+  let time = 1000;
+  const shown = [];
+  const notify = createProblemNotifier((message, options) => shown.push({ message, options }), {
+    windowMs: 600000, now: () => time, isOwner: () => owner
+  });
+  await notify('same-code', 'not owner');
+  assert.equal(shown.length, 0);
+  owner = true;
+  await notify('same-code', 'first');
+  await notify('same-code', 'repeat');
+  await notify('other-code', 'different');
+  assert.deepEqual(shown.map(item => item.message), ['first', 'different']);
+  owner = false;
+  await notify('same-code', 'direct 1', { userInitiated: true });
+  await notify('same-code', 'direct 2', { userInitiated: true });
+  assert.deepEqual(shown.slice(-2).map(item => item.message), ['direct 1', 'direct 2']);
+  owner = true;
+  time += 600001;
+  await notify('same-code', 'after budget');
+  assert.equal(shown.at(-1).message, 'after budget');
 });
 
 test('sidebar remains self-contained when service workers are disabled', () => {
@@ -1643,6 +1674,38 @@ test('speed benchmark warms up, takes the median, limits concurrency and reports
   assert.deepEqual(progress.at(-1), [12, 12]);
   assert.ok(models.timingRank(result.get('fast')) < models.timingRank(result.get('slow')));
   assert.equal(models.timingRank(result.get('broken')), Number.MAX_SAFE_INTEGER);
+});
+
+test('bridge /feedback validates, rate-limits and sanitizes local error reports', async () => {
+  const reports = [];
+  const server = await createBridge({
+    port: 0, token: 'secret', isEnabled: () => true,
+    dictionary: { lookup: () => null }, translate: async () => ({ translation: '' }),
+    onFeedback: payload => reports.push(payload), onError: () => {}
+  });
+  try {
+    const post = body => fetch(`http://127.0.0.1:${server.address().port}/feedback`, {
+      method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    assert.equal((await post({ code: 'not-real', detail: 'x' })).status, 400);
+    assert.equal((await post({ code: 'lookup-failed', area: 'private-path', detail: 'x' })).status, 400);
+    assert.equal((await post({ code: 'lookup-failed', detail: 42 })).status, 400);
+    const accepted = await post({
+      code: 'lookup-failed', area: 'selection',
+      detail: 'failed https://secret.example.invalid/private?q=token at C:\\Users\\Fang\\file.txt then a@example.test' + 'x'.repeat(400)
+    });
+    assert.deepEqual(await accepted.json(), { queued: true });
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].code, 'lookup-failed');
+    assert.match(reports[0].detail, /https:\/\/secret\.example\.invalid/);
+    assert.doesNotMatch(reports[0].detail, /private|q=token|C:\\Users|a@example\.test/);
+    assert.ok(reports[0].detail.length <= 200);
+    assert.deepEqual(await (await post({ code: 'lookup-failed', detail: 'again' })).json(), { queued: false });
+    assert.equal(reports.length, 1);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('bridge /tip route forwards known actions only', async () => {

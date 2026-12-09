@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const online = require('../src/online');
 const realBridge = require('../src/bridge');
+const feedback = require('../src/feedback');
 
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
@@ -70,13 +71,21 @@ async function activate(options = {}) {
       registerWebviewViewProvider: disposable, registerTreeDataProvider: disposable,
       onDidChangeActiveTextEditor: callback => { h.textEditorListeners.push(callback); return disposable(); },
       onDidChangeWindowState: callback => { h.focusListeners.push(callback); return disposable(); },
-      showWarningMessage: async (message, _options, ...items) => { h.warnings.push(message); return h.allow ? items[0] : undefined; },
+      showWarningMessage: async (message, _options, ...items) => {
+        h.warnings.push(message);
+        if (options.warningChoice) return options.warningChoice([_options, ...items]);
+        return h.allow ? items[0] : undefined;
+      },
+      withProgress: async (_options, task) => task({ report() {} }),
       showInformationMessage: async (message, ...items) => {
         h.infos.push(message);
         h.infoChoices.push(items);
         return h.info ? h.info(items) : undefined;
       },
-      showErrorMessage: async message => h.errors.push(message),
+      showErrorMessage: async (message, ...items) => {
+        h.errors.push(message);
+        return typeof options.errorChoice === 'function' ? options.errorChoice(items) : options.errorChoice;
+      },
       showInputBox: async () => h.input,
       showQuickPick: async items => h.quickPick ? h.quickPick(items) : items[0]
     },
@@ -100,7 +109,7 @@ async function activate(options = {}) {
         }
         h.executedCommands.push(id);
         h.commandArguments.push(args);
-        return h.commands.get(id)?.();
+        return h.commands.get(id)?.(...args);
       }
     },
     lm: {
@@ -121,7 +130,8 @@ async function activate(options = {}) {
       }
     },
     Uri: { parse: value => ({ toString: () => value }) },
-    ConfigurationTarget: { Global: 1 }
+    ConfigurationTarget: { Global: 1 },
+    ProgressLocation: { Window: 10 }
   };
   h.vscode = vscode;
   const extensionFile = path.join(root, 'src', 'extension.js');
@@ -137,12 +147,14 @@ async function activate(options = {}) {
       constructor(_context, api) { h.panelApi = api; }
       refresh() {}
       focus(target) { h.panelFocus = target; }
+      prefillFeedback(prefill) { h.panelPrefill = prefill; }
     } },
     './bridge': {
       PORT: 0, compareVersions: realBridge.compareVersions,
       createBridge: bridgeOptions => createBridge(bridgeOptions, h)
     },
     './dictionary': { Dictionary: { load: async () => ({ lookup: text => ({ found: true, translation: text }) }) } },
+    ...(options.dictionaryStore ? { './dictionary-store': { ...realRequire('./dictionary-store'), ...options.dictionaryStore } } : {}),
     './online': { ...online, OnlineTranslator: class extends online.OnlineTranslator {
       constructor() { super({ fetchImpl: async (url, init) => { h.calls++; return h.nextResponse(url, init); } }); }
     } }
@@ -327,34 +339,29 @@ test('selecting online never opens a consent dialog, in either focused or unfocu
   } finally { h.dispose(); }
 });
 
-test('without any VS Code model, AI mode offers free online translation and only sends after consent', async () => {
+test('without any VS Code model, the user chooses Online in the sidebar without an extra prompt', async () => {
   const h = await activate({ values: { 'translation.engine': 'ai' }, models: [] });
   try {
-    h.info = items => items[0];
     await assert.rejects(h.bridge.translate('Hello world.'), /No VS Code language model/);
     assert.equal(h.calls, 0, 'nothing is sent online while choosing');
     await flush();
-    assert.equal(h.infos.length, 1);
-    assert.match(h.infos[0], /no Copilot/);
-    assert.equal(h.values.get('translation.engine'), 'online');
+    assert.equal(h.infos.length, 0, 'model discovery stays passive in the sidebar');
+    assert.equal(h.values.get('translation.engine'), 'ai');
+    await h.panelApi.update('translation.engine', 'online');
     assert.equal(h.stored.get('onlineConsent.v1.google'), undefined);
     assert.equal(h.warnings.length, 0, 'switching engines is non-modal');
     await assert.rejects(h.bridge.translate('Hello world.'), /permission/);
     await h.commands.get('translateAnywhere.authorizeOnline')();
     assert.match((await h.bridge.translate('Hello world.')).source, /Google/);
-    h.values.set('translation.engine', 'ai');
-    await assert.rejects(h.bridge.translate('Again.'), /No VS Code language model/);
-    await flush();
-    assert.equal(h.infos.length, 1, 'the choice is offered once per session');
   } finally { h.dispose(); }
 });
 
-test('declining the no-model suggestion keeps AI mode and sends nothing online', async () => {
+test('a missing default model keeps AI mode and sends nothing online without pestering', async () => {
   const h = await activate({ values: { 'translation.engine': 'ai' }, models: [] });
   try {
     await assert.rejects(h.bridge.translate('Hello world.'), /No VS Code language model/);
     await flush();
-    assert.equal(h.infos.length, 1);
+    assert.equal(h.infos.length, 0);
     assert.equal(h.values.get('translation.engine'), 'ai');
     assert.equal(h.calls, 0);
     assert.equal(h.warnings.length, 0);
@@ -393,7 +400,7 @@ test('without a chosen model, AI translates with a borrowed light model, says so
     assert.match(result.source, /GPT-6 Luna.*temporary model, choose yours in the Translate Anywhere sidebar/);
     assert.equal(h.values.has('ai.modelId'), false, 'the borrowed model is not saved as the choice');
     await flush();
-    assert.equal(h.infos.filter(message => /choose the AI model/.test(message)).length, 1, 'the user is pointed to the model list');
+    assert.equal(h.infos.filter(message => /choose the AI model/.test(message)).length, 0, 'the inline source hint is enough; no extra prompt appears');
     assert.match((await h.bridge.translate('Hello world.')).source, /temporary model/, 'a cached result keeps the hint');
 
     h.values.set('ai.modelId', 'gpt-6-luna');
@@ -464,6 +471,7 @@ test('explicit enable never reloads an active Chat, and disable is immediately l
     product: '{}'
   };
   const h = await activate({
+    firstInstall: true,
     values: { 'integration.enabled': false, 'integration.autoRepair': false },
     setup: folder => {
       for (const [key, file] of Object.entries(pathsFor(folder))) {
@@ -477,13 +485,15 @@ test('explicit enable never reloads an active Chat, and disable is immediately l
     h.allow = true;
     await h.commands.get('translateAnywhere.enable')();
     assert.equal(h.values.get('integration.enabled'), true);
-    assert.deepEqual(h.executedCommands, [], 'applying the patch must not interrupt an active Chat/Agent turn');
+    assert.deepEqual(h.executedCommands, ['translateAnywhere.panel.focus'], 'first enable reveals the sidebar without reloading Chat/Agent');
     assert.match(h.infos[0], /Reload to finish/);
 
     await h.commands.get('translateAnywhere.disable')();
     assert.equal(h.values.get('integration.enabled'), false);
-    assert.deepEqual(h.executedCommands, [], 'restore must not use a corrupting window reload');
+    assert.deepEqual(h.executedCommands, ['translateAnywhere.panel.focus'], 'restore must not use a corrupting window reload');
     assert.match(h.infos.at(-1), /disabled now/);
+    await h.commands.get('translateAnywhere.enable')();
+    assert.deepEqual(h.executedCommands, ['translateAnywhere.panel.focus'], 'the sidebar introduction is shown only once');
   } finally { h.dispose(); }
 });
 
@@ -631,6 +641,140 @@ test('the low-impact activation preserves an untitled multi-root workspace in th
   } finally { h.dispose(); }
 });
 
+test('error feedback sanitizes details and maps stable codes to sidebar areas', () => {
+  assert.equal(feedback.sanitizeErrorDetail(42), '');
+  assert.equal(feedback.sanitizeErrorDetail('first line\nC:\\private\\secret.txt'), 'first line');
+  const detail = feedback.sanitizeErrorDetail('fetch https://name:secret@example.test/a?token=query failed for a@example.test at C:\\Users\\Fang\\file.txt token=abcdefghijklmnopqrstuvwxyz123456');
+  assert.match(detail, /https:\/\/example\.test/);
+  assert.doesNotMatch(detail, /secret|token=query|a@example\.test|C:\\Users|abcdefghijklmnopqrstuvwxyz/);
+  assert.ok(feedback.sanitizeErrorDetail('x'.repeat(500)).length <= 200);
+  const mapped = {
+    'lookup-failed': 'selection', 'ai-failed': 'selection', 'online-failed': 'selection', 'vocab-failed': 'selection',
+    'integration-failed': 'sidebar', 'command-failed': 'sidebar', 'dictionary-download-failed': 'selection',
+    'browser-unsupported': 'browser'
+  };
+  for (const [code, area] of Object.entries(mapped)) {
+    const prefill = feedback.buildErrorPrefill({ code, detail: 'broken', lang: 'de' });
+    assert.deepEqual({ kind: prefill.kind, area: prefill.area }, { kind: 'bug', area });
+    assert.match(prefill.text, /^Fehler:/);
+  }
+  assert.equal(feedback.buildErrorPrefill({ code: 'lookup-failed', detail: '', area: 'paragraph', lang: 'zh' }).area, 'paragraph');
+  assert.throws(() => feedback.buildErrorPrefill({ code: 'unknown' }), /Invalid error code/);
+});
+
+test('report issue accepts a validated prefill and records only its error code in diagnostics', async () => {
+  const h = await activate({ values: { 'integration.enabled': false } });
+  try {
+    await h.commands.get('translateAnywhere.reportIssue')({
+      code: 'lookup-failed', area: 'browser', detail: 'open C:\\Users\\Fang\\secret.txt failed', lang: 'ignored'
+    });
+    assert.equal(h.panelPrefill.kind, 'bug');
+    assert.equal(h.panelPrefill.area, 'browser');
+    assert.match(h.panelPrefill.text, /Error: lookup-failed/);
+    assert.doesNotMatch(h.panelPrefill.text, /C:\\Users|secret\.txt/);
+    const diagnostics = JSON.parse(await h.panelApi.feedbackInfo().then(info => info.diagnostics));
+    assert.equal(diagnostics.lastErrorCode, 'lookup-failed');
+    assert.equal(diagnostics.lastErrorDetail, undefined);
+    h.panelPrefill = undefined;
+    await h.commands.get('translateAnywhere.reportIssue')({ code: 'not-real', detail: 'ignored' });
+    assert.equal(h.panelPrefill, undefined);
+    assert.equal(h.panelFocus, 'feedbackText');
+  } finally { h.dispose(); }
+});
+
+test('unexpected errors are kept in memory for a one-click sidebar report; cancellations are ignored', async () => {
+  const h = await activate({ values: { 'integration.enabled': false } });
+  try {
+    for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    await flush();
+    h.panelApi.dismissProblems();
+    assert.equal((await h.panelApi.state()).problems, null);
+    h.bridge.onError(new Error('Got a cancellation error'));
+    h.bridge.onError(new Error('Rate limit exceeded'));
+    h.bridge.onError(new TypeError('fetch failed'));
+    assert.equal((await h.panelApi.state()).problems, null, 'cancellations, AI quota and network failures are not extension problems');
+    h.bridge.onError(new TypeError('read C:\\Users\\Fang\\cache.json failed'));
+    h.bridge.onError(new TypeError('read C:\\Users\\Fang\\cache.json failed'));
+    const { problems } = await h.panelApi.state();
+    assert.equal(problems.count, 1, 'repeats do not increase the distinct badge count');
+    assert.equal(problems.total, 1);
+    assert.equal(problems.latest.count, 2);
+    assert.equal(problems.latest.code, 'extension-error');
+    assert.doesNotMatch(problems.latest.detail, /Fang|cache\.json/);
+    h.bridge.onError(new TypeError('second distinct extension failure'));
+    const second = (await h.panelApi.state()).problems;
+    assert.equal(second.count, 2);
+    assert.equal(second.total, 2);
+    h.panelApi.markProblemsSeen(second.unseenThrough);
+    assert.equal((await h.panelApi.state()).problems.count, 0, 'locating the row marks the current batch seen');
+    assert.equal((await h.panelApi.state()).problems.total, 2, 'seen problems remain available in Feedback');
+    h.bridge.onError(new TypeError('third distinct extension failure'));
+    assert.equal((await h.panelApi.state()).problems.count, 1, 'only a new distinct entry creates a new badge');
+    await h.panelApi.reportProblem();
+    assert.equal(h.panelPrefill.area, 'other');
+    assert.match(h.panelPrefill.text, /Error: extension-error - TypeError: third distinct extension failure/);
+    h.panelApi.dismissProblems();
+    assert.equal((await h.panelApi.state()).problems, null);
+  } finally { h.dispose(); }
+});
+
+test('problem badges respect the global setting while recording remains passive', async () => {
+  const h = await activate({ values: { 'integration.enabled': false, 'feedback.problemBadge': false } });
+  try {
+    for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    h.bridge.onError(new TypeError('recorded while the badge is off'));
+    let state = await h.panelApi.state();
+    assert.equal(state.problemBadgeEnabled, false);
+    assert.equal(state.problems.count, 0);
+    assert.equal(state.problems.total, 1);
+    await h.panelApi.setProblemBadge(true);
+    state = await h.panelApi.state();
+    assert.equal(state.problemBadgeEnabled, true);
+    assert.equal(state.problems.count, 1, 'turning the badge on exposes the recorded unseen problem');
+  } finally { h.dispose(); }
+});
+
+test('dictionary download failure offers Report Issue with a sanitized prefill', async () => {
+  const h = await activate({
+    values: { 'integration.enabled': false },
+    dictionaryStore: { downloadDictionary: async () => { throw new Error('All mirrors failed: C:\\Users\\Fang\\dict.gz'); } },
+    warningChoice: items => items.find(item => /Report Issue/.test(item))
+  });
+  try {
+    await flush();
+    h.panelApi.dismissProblems();
+    await h.commands.get('translateAnywhere.downloadDictionary')();
+    await flush();
+    assert.ok(h.warnings.some(message => /could not download the offline dictionary/.test(message)));
+    assert.equal(h.panelPrefill.area, 'selection');
+    assert.match(h.panelPrefill.text, /Error: dictionary-download-failed/);
+    assert.doesNotMatch(h.panelPrefill.text, /Fang|dict\.gz/);
+    assert.equal((await h.panelApi.state()).problems.latest.code, 'dictionary-download-failed');
+  } finally { h.dispose(); }
+});
+
+test('feedback handoff is claimed only by a focused window and stale requests are discarded', async () => {
+  const h = await activate({ focused: false, values: { 'integration.enabled': false } });
+  try {
+    const folder = h.context.globalStorageUri.fsPath;
+    const written = feedback.writeFeedbackRequest(folder, {
+      code: 'ai-failed', area: 'selection', detail: 'private C:\\Users\\Fang\\secret.txt'
+    });
+    assert.equal(feedback.claimFeedbackRequest(folder, { focused: false, now: written.at }), undefined);
+    assert.equal(fs.existsSync(path.join(folder, feedback.FEEDBACK_REQUEST_FILE)), true);
+    const claimed = feedback.claimFeedbackRequest(folder, { focused: true, now: written.at + 100 });
+    assert.equal(claimed.code, 'ai-failed');
+    assert.doesNotMatch(claimed.detail, /C:\\Users/);
+    assert.equal(fs.existsSync(path.join(folder, feedback.FEEDBACK_REQUEST_FILE)), false);
+    const staleAt = Date.now() - 16000;
+    fs.writeFileSync(path.join(folder, feedback.FEEDBACK_REQUEST_FILE), JSON.stringify({
+      id: 'stale', code: 'lookup-failed', area: 'selection', detail: 'old', at: staleAt
+    }));
+    assert.equal(feedback.claimFeedbackRequest(folder, { focused: true, now: staleAt + 16000 }), undefined);
+    assert.equal(fs.existsSync(path.join(folder, feedback.FEEDBACK_REQUEST_FILE)), false);
+  } finally { h.dispose(); }
+});
+
 test('feedback opens the sidebar card; open and copy send nothing, and diagnostics stay sanitized', async () => {
   const h = await activate({
     values: {
@@ -648,7 +792,7 @@ test('feedback opens the sidebar card; open and copy send nothing, and diagnosti
     assert.equal(h.panelFocus, 'feedbackText');
 
     const info = await h.panelApi.feedbackInfo();
-    assert.equal(info.account, '', 'no account offer without a VS Code GitHub sign-in');
+    assert.equal(info.account, '*', 'signed-in and not-yet-signed-in users both get the post option');
     assert.match(info.diagnostics, /"overall"/);
     assert.match(info.diagnostics, /"remote": "remote"/);
     const leaks = /private-model-id|private\.example|private-remote-host|bridge-token|appRoot/;
@@ -776,7 +920,7 @@ test('a newer window takes over the bridge from an owner that supports handover'
   } finally { h.dispose(); }
 });
 
-test('an owner too old for handover is reported instead of silently translating with old settings', async () => {
+test('an owner too old for handover gets one genuine package-version warning', async () => {
   const h = await activate({
     createBridge: async () => { throw inUse(); },
     bridgeFetch: async url => new URL(url).pathname === '/status' ? statusReply('0.6.5')
@@ -789,6 +933,52 @@ test('an owner too old for handover is reported instead of silently translating 
     assert.equal((await h.panelApi.state()).staleBridge, '0.6.5');
     assert.equal(h.warnings.length, 1);
     assert.match(h.warnings[0], /older version 0\.6\.5/);
+    assert.equal((await h.panelApi.state()).problems, null, 'bridge negotiation is never an extension problem');
+  } finally { h.dispose(); }
+});
+
+test('a same-version build mismatch requests timestamped handover and takes ownership only when accepted', async () => {
+  let attempts = 0;
+  let request;
+  const h = await activate({
+    createBridge: async (options, h) => {
+      if (attempts++ === 0) throw inUse();
+      h.bridge = options;
+      return { close() {}, closeIdleConnections() {} };
+    },
+    bridgeFetch: async (url, init) => {
+      if (new URL(url).pathname === '/status') return statusReply(require('../package.json').version, {
+        uiHash: '1111111111111111', runtimeStartedAt: 1
+      });
+      request = JSON.parse(init.body);
+      return new Response(JSON.stringify({ handover: true }));
+    }
+  });
+  try {
+    for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.ok(h.bridge);
+    assert.equal(request.version, require('../package.json').version);
+    assert.match(request.uiHash, /^[0-9a-f]{16}$/);
+    assert.ok(Number.isSafeInteger(request.runtimeStartedAt) && request.runtimeStartedAt > 1);
+    assert.equal(h.warnings.length, 0);
+  } finally { h.dispose(); }
+});
+
+test('a legacy same-version owner may refuse build handover without a warning or problem', async () => {
+  const h = await activate({
+    createBridge: async () => { throw inUse(); },
+    bridgeFetch: async url => new URL(url).pathname === '/status'
+      ? statusReply(require('../package.json').version, { uiHash: '1111111111111111' })
+      : new Response(JSON.stringify({ handover: false }))
+  });
+  try {
+    await flush();
+    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.equal(h.bridge, undefined);
+    assert.equal((await h.panelApi.state()).staleBridge, '');
+    assert.equal((await h.panelApi.state()).problems, null);
+    assert.equal(h.warnings.length, 0);
   } finally { h.dispose(); }
 });
 
@@ -813,15 +1003,31 @@ test('a same-version legacy owner yields once to the non-focus-based bridge', as
   } finally { h.dispose(); }
 });
 
-test('the owner releases the port only to a newer version', async () => {
+test('the owner always releases the port to a newer package version', async () => {
+  const h = await activate();
+  try {
+    assert.equal(h.bridge.onHandover('0.0.1'), false);
+    assert.equal(h.bridge.onHandover(require('../package.json').version), false);
+    assert.equal(h.bridge.onHandover('99.0.0'), true);
+    await flush();
+    assert.equal(h.closed, 1);
+  } finally { h.dispose(); }
+});
+
+test('the owner compares timestamp only for a different same-version build', async () => {
   const h = await activate();
   try {
     assert.equal(h.bridge.onHandover('0.0.1'), false);
     assert.equal(h.bridge.onHandover('0.0.1', true), false);
-    assert.equal(h.bridge.onHandover(require('../package.json').version), false);
+    const version = require('../package.json').version;
+    const current = h.bridge.getStatus();
+    assert.equal(h.bridge.onHandover(version), false);
+    assert.equal(h.bridge.onHandover({ version, uiHash: current.uiHash, runtimeStartedAt: current.runtimeStartedAt + 1 }), false, 'same hash never yields');
+    assert.equal(h.bridge.onHandover({ version, uiHash: '1111111111111111', runtimeStartedAt: current.runtimeStartedAt }), false, 'equal start time never yields');
+    assert.equal(h.bridge.onHandover({ version, uiHash: '1111111111111111', runtimeStartedAt: current.runtimeStartedAt - 1 }), false, 'older build never yields');
     await flush();
     assert.equal(h.closed, 0);
-    assert.equal(h.bridge.onHandover('99.0.0'), true);
+    assert.equal(h.bridge.onHandover({ version, uiHash: '1111111111111111', runtimeStartedAt: current.runtimeStartedAt + 1 }), true, 'newer differing build yields');
     await flush();
     assert.equal(h.closed, 1);
     assert.equal(h.bridge.onHandover('99.0.1'), false, 'a window that no longer owns the port cannot hand it over');

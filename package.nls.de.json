@@ -73,5 +73,6 @@
   "command.openMarkdownAsPreview": "Markdown-Dateien standardmäßig als Vorschau öffnen",
   "command.openMarkdownAsText": "Markdown-Dateien standardmäßig als Text öffnen",
   "command.openSurfaceSettings": "Auswählen, wo übersetzt wird",
-  "command.openSidebar": "Seitenleiste öffnen"
+  "command.openSidebar": "Seitenleiste öffnen",
+  "config.feedback.problemBadge": "Zeigt ein Badge in Seitenleiste/Aktivit\u00e4tsleiste und \u00f6ffnet Feedback automatisch, wenn Translate Anywhere ein neues Erweiterungsproblem erfasst. Wenn deaktiviert, bleiben Probleme im Feedback passiv verf\u00fcgbar; es wird keine automatische Netzwerkanfrage gesendet."
 }

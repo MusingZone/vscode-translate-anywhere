@@ -5,7 +5,7 @@ function installBrowserRelay(root, config, pageRuntime) {
   'use strict';
   if (root.__imtBrowserRelayInstalled) return;
   root.__imtBrowserRelayInstalled = true;
-  const allowed = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip']);
+  const allowed = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback']);
   const instances = new Map();
   const opening = new Map();
   let services;

@@ -2,6 +2,21 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.1] - 2026-12-09
+
+### Added
+- **First enable goes gently to the sidebar once.** After a successful first Enable, Translate Anywhere reveals its settings view so the user can see AI/Online/Offline choices, the model state and dictionary status. Upgraders and users who never enable are not interrupted; missing models are explained inline instead of by another notification.
+- **Background failures are rate-limited.** Startup/auto-repair, dictionary, stale-window, browser and full-page background failures are quiet after one notice per code for 10 minutes, while failures of a direct user action still get one immediate response. The bridge-owner window is the only extension-host window that may raise cross-window background notices.
+- **Report Issue from errors.** Lookup, AI and vocabulary failures now offer a localized Report action, while extension error notifications offer Report Issue and prefill the existing sidebar feedback card. Direct posting as the signed-in GitHub account is the primary action and still requires an explicit public-post confirmation; users without a VS Code GitHub account can sign in from that button. Error details are reduced to a stable code and sanitized text. **Nothing is sent until you choose Open, Copy or Post.**
+- **Problems from the extension itself can be reported in one click.** Unexpected errors in the current session (failed commands, dictionary downloads, VS Code integration, internal bridge errors, browser connection and paragraph translation failures) are kept in memory and shown with a distinct-unseen-problem badge on the sidebar view and Feedback section. Opening the view takes you to the quiet problem notice; viewing it clears both badges without removing the report. **Add to report**, **Ignore** and **Don't show badge** are available there, and the `translateAnywhere.feedback.problemBadge` setting can turn the prompts back on. Network outages, AI quota limits and cancelled requests are not counted. The integrated-browser connection warning and failed paragraph translations also offer **Report Issue…**. Nothing is sent automatically.
+
+### Fixed
+- **Same-version local trials now hand over the bridge calmly.** A reinstalled 1.0.1 build uses the extension host's start time plus its runtime hash to replace an older trial owner deterministically, without ping-pong. A legacy owner that cannot understand the new request is left alone; hash-only differences no longer ask a freshly reloaded renderer to reload. Genuine package-version mismatches retain the existing 20-second warning.
+- **The popup no longer hangs on "Looking up the offline dictionary…" right after a window opens.** When a window opens or takes over the bridge, the extension reloads the 770,000-entry dictionary; a lookup now waits at most 2.5 seconds, says the dictionary is still loading, and falls back to the selected AI or online engine instead of waiting about 10 seconds and showing an error. Not-ready answers are not cached.
+- **Faster, quieter bridge recovery.** Status failures retry after about 1, 2, 4 and 8 seconds before returning to the normal poll, without overlapping requests; the integrated-browser warning still requires 30 seconds of continuous failure and disappears on recovery.
+- **Transient bridge failures no longer fail lookups or vocabulary immediately.** Lookup, vocabulary and AI requests share a short connection retry budget, and a rejected selection lookup is reissued once before an error is shown.
+- **Version handover no longer produces a stale UI flash.** A stale renderer warning appears only after the version mismatch persists for 20 seconds, and it is dismissed if the bridge and renderer match again.
+
 ## [1.0.0] - 2026-12-06
 
 One month after its first public release, Translate Anywhere reaches 1.0. This release includes substantial changes under the hood, a key-free AI Horde option, and a simpler way to share feedback.
@@ -32,7 +47,7 @@ One month after its first public release, Translate Anywhere reaches 1.0. This r
 
 ### Changed
 - **Renderer-only BrowserView transport.** The trusted workbench renderer uses VS Code's existing BrowserView/CDP service and installs the translation runtime in a unique isolated world. Page JavaScript receives neither Electron IPC, the bridge token nor the relay capability. The new architecture never modifies `mainImpl.js` or `preload-browserView.js`; upgrades restore any legacy patches in those files.
-- **Hardened relay boundary.** Browser requests require the random isolated-world capability and a matching CDP execution context, use an exact six-route allow-list, cap requests at 8192 bytes, stream AI output and propagate cancellation. Unsupported BrowserView service layouts fail closed without affecting the rest of the integration.
+- **Hardened relay boundary.** Browser requests require the random isolated-world capability and a matching CDP execution context, use an exact route allow-list, cap requests at 8192 bytes, stream AI output and propagate cancellation. Unsupported BrowserView service layouts fail closed without affecting the rest of the integration.
 - **Clearer recovery guidance.** Browser connection failures ask users to reload the affected page first, then the VS Code window if needed. No normal update or BrowserView repair restarts or modifies VS Code's Electron main process.
 - Updated the English and Chinese READMEs, consent text, security policy and contributor guide to describe the renderer-only architecture and its recovery model.
 

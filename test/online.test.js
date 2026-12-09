@@ -443,7 +443,11 @@ test('bridge handover is authenticated, validated, and only offered to the callb
   const asked = [];
   const server = await createBridge({
     token: 'test-secret', isEnabled: () => false, port: 0, onError: error => { throw error; },
-    onHandover: requester => { asked.push(requester); return compareVersions(requester, '0.7.0') > 0; }
+    onHandover: requester => {
+      asked.push(requester);
+      const requestVersion = typeof requester === 'string' ? requester : requester.version;
+      return compareVersions(requestVersion, '0.7.0') > 0 || requester.runtimeStartedAt > 2000;
+    }
   });
   try {
     const url = `http://127.0.0.1:${server.address().port}/handover`;
@@ -453,10 +457,14 @@ test('bridge handover is authenticated, validated, and only offered to the callb
     assert.equal((await send({ version: '9.0.0' }, { Origin: 'https://example.com' })).status, 403);
     assert.equal((await send({ version: 'latest' })).status, 400);
     assert.equal((await send({ version: '0.7.1', focus: 'yes' })).status, 400);
+    assert.equal((await send({ version: '0.7.1', uiHash: 'bad!', runtimeStartedAt: 3000 })).status, 400);
+    assert.equal((await send({ version: '0.7.1', uiHash: 'aabbccdd', runtimeStartedAt: NaN })).status, 400);
+    assert.equal((await send({ version: '0.7.1', uiHash: 'aabbccdd' })).status, 400);
     assert.deepEqual(asked, []);
     assert.deepEqual(await (await send({ version: '0.6.5' })).json(), { handover: false });
     assert.deepEqual(await (await send({ version: '0.7.1' })).json(), { handover: true });
-    assert.deepEqual(asked, ['0.6.5', '0.7.1']);
+    assert.deepEqual(await (await send({ version: '0.7.0', uiHash: 'AABBCCDD', runtimeStartedAt: 3000 })).json(), { handover: true });
+    assert.deepEqual(asked, ['0.6.5', '0.7.1', { version: '0.7.0', uiHash: 'aabbccdd', runtimeStartedAt: 3000 }]);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 

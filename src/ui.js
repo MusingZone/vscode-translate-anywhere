@@ -52,11 +52,21 @@ function immersiveUI(config, transport) {
   // Identifies this page (workbench or one webview) in the bridge's shared "last mouse press" record.
   const pageId = Math.random().toString(36).slice(2);
   let staleWarned = false;
+  let staleSince;
+  let dismissStaleWarnings = [];
+  const staleWarningDelay = 20000;
   // The paragraph-shortcut hint appears at most once per page runtime; the extension limits it further.
   let tipShown = false;
   let tipUsedReported = false;
   const toasters = [];
   const statusListeners = [];
+  const problemNotifiedAt = new Map();
+  const notifyProblem = (code, show, { userInitiated = false } = {}) => {
+    const now = Date.now();
+    if (!userInitiated && now - (problemNotifiedAt.get(code) ?? -Infinity) < 10 * 60 * 1000) return undefined;
+    if (!userInitiated) problemNotifiedAt.set(code, now);
+    return show();
+  };
   const bridgeFetch = transport || fetch;
   const STRINGS = {
     en: {
@@ -64,6 +74,9 @@ function immersiveUI(config, transport) {
       starRemove: 'In vocabulary. Click to remove', close: 'Close (Esc)', aiButton: 'AI translate', aiRetry: 'Retranslate',
       aiTitle: 'Translate the selection with your AI model',
       looking: 'Looking up the offline dictionary…', aiRunning: 'Translating with AI…', aiTimeout: 'AI translation timed out',
+      dictLoading: 'The offline dictionary is still loading…',
+      dictNotReady: 'The offline dictionary is still loading. Try again in a few seconds.',
+      dictNotReadyAction: 'The offline dictionary is still loading. Click "{0}" to translate it now.',
       aiFailed: 'AI translation failed: {0}', lookupFailed: 'Lookup failed: {0}. Run "Translate Anywhere: Show Status".',
       notFound: 'Not in the offline dictionary. Click "AI translate" to translate it.',
       onlineButton: 'Online translate', onlineTitle: 'Translate with the selected online service', onlineRunning: 'Translating online…',
@@ -73,17 +86,22 @@ function immersiveUI(config, transport) {
       saved: '★ Added to vocabulary: {0}', removed: 'Removed from vocabulary: {0}', vocabFailed: 'Vocabulary update failed: {0}',
       noParagraph: 'No translatable paragraph under the mouse', noNeed: 'This paragraph is already in the target language',
       translating: 'Translating…', paraFailed: '(Translation failed: {0})',
+      paraFailedReport: 'Translation failed: {0}',
       fullOn: 'Page translation on ({0}). Press {1} again to restore the original.', fullOff: 'Page translation off. Original text restored.',
       modeOnly: 'translation only', modeBilingual: 'bilingual',
       tipLead: 'Tip: ', tipParagraph: 'point at a paragraph and press {0} to translate it in place', tipPage: 'press {0} for the whole page',
       tipJoin: '; ', tipEnd: '.', tipTry: 'Translate this paragraph', tipDismiss: 'Got it',
       stale: 'Translate Anywhere was updated. Run "Developer: Reload Window" to load the new version.',
-      browserUnavailable: 'Browser translation cannot connect. Reload this browser page; if it still fails, reload the VS Code window and run "Translate Anywhere: Show Status".'
+      browserUnavailable: 'Browser translation cannot connect. Reload this browser page; if it still fails, reload the VS Code window and run "Translate Anywhere: Show Status".',
+      report: 'Report Issue\u2026', reportHint: 'Open the Translate Anywhere sidebar, then Feedback, or run "Translate Anywhere: Report Issue".'
     },
     zh: {
       dotTitle: '悬停查看翻译', panelLabel: '划词翻译', starAdd: '加入生词本', starRemove: '已收藏，点击移出生词本',
       close: '关闭（Esc）', aiButton: 'AI 翻译', aiRetry: '重新翻译', aiTitle: '用你配置的 AI 模型翻译划选内容',
       looking: '正在查询离线词典…', aiRunning: '正在调用 AI 模型翻译…', aiTimeout: 'AI 翻译超时',
+      dictLoading: '离线词典仍在加载…',
+      dictNotReady: '离线词典仍在加载，请几秒后再试。',
+      dictNotReadyAction: '离线词典仍在加载。点击“{0}”立即翻译。',
       aiFailed: 'AI 翻译失败：{0}', lookupFailed: '查询失败：{0}。请运行 Translate Anywhere: Show Status 检查扩展。',
       notFound: '离线词典未收录。点击“AI 翻译”进行翻译。',
       onlineButton: '在线翻译', onlineTitle: '使用所选在线服务翻译', onlineRunning: '正在在线翻译…',
@@ -93,18 +111,23 @@ function immersiveUI(config, transport) {
       saved: '★ 已加入生词本：{0}', removed: '已移出生词本：{0}', vocabFailed: '生词本操作失败：{0}',
       noParagraph: '鼠标下没有可翻译的段落', noNeed: '该段落已是目标语言，无需翻译',
       translating: '翻译中…', paraFailed: '（翻译失败：{0}）',
+      paraFailedReport: '翻译失败：{0}',
       fullOn: '全文翻译（{0}）：已开启，再按 {1} 恢复原文', fullOff: '全文翻译：已关闭，已恢复原文',
       modeOnly: '仅译文', modeBilingual: '双语对照',
       tipLead: '小提示：', tipParagraph: '鼠标指向段落按 {0}，译文直接显示在原处', tipPage: '按 {0} 翻译整页',
       tipJoin: '；', tipEnd: '。', tipTry: '翻译此段落', tipDismiss: '知道了',
       stale: 'Translate Anywhere 已更新，请运行“Developer: Reload Window”重载窗口以使用新版本。',
-      browserUnavailable: '内嵌浏览器翻译无法连接。请先重载浏览器页面；如果仍然失败，再重载 VS Code 窗口并运行“Translate Anywhere: Show Status”。'
+      browserUnavailable: '内嵌浏览器翻译无法连接。请先重载浏览器页面；如果仍然失败，再重载 VS Code 窗口并运行“Translate Anywhere: Show Status”。',
+      report: '\u53cd\u9988\u95ee\u9898\u2026', reportHint: '\u8BF7\u6253\u5F00 Translate Anywhere \u4FA7\u8FB9\u680F\u7684\u201C\u53CD\u9988\u201D\uFF0C\u6216\u8FD0\u884C\u201CTranslate Anywhere: Report Issue\u201D\u3002'
     },
     de: {
       dotTitle: 'Zum Übersetzen darauf zeigen', panelLabel: 'Übersetzung', starAdd: 'Zur Vokabelliste hinzufügen',
       starRemove: 'In der Vokabelliste. Klicken zum Entfernen', close: 'Schließen (Esc)', aiButton: 'KI-Übersetzung', aiRetry: 'Neu übersetzen',
       aiTitle: 'Die Auswahl mit Ihrem KI-Modell übersetzen',
       looking: 'Offline-Wörterbuch wird durchsucht…', aiRunning: 'Wird mit KI übersetzt…', aiTimeout: 'Zeitüberschreitung der KI-Übersetzung',
+      dictLoading: 'Das Offline-Wörterbuch wird noch geladen…',
+      dictNotReady: 'Das Offline-Wörterbuch wird noch geladen. Bitte in einigen Sekunden erneut versuchen.',
+      dictNotReadyAction: 'Das Offline-Wörterbuch wird noch geladen. Auf "{0}" klicken, um jetzt zu übersetzen.',
       aiFailed: 'KI-Übersetzung fehlgeschlagen: {0}', lookupFailed: 'Nachschlagen fehlgeschlagen: {0}. Führen Sie "Translate Anywhere: Show Status" aus.',
       notFound: 'Nicht im Offline-Wörterbuch. Klicken Sie auf "KI-Übersetzung".',
       onlineButton: 'Online übersetzen', onlineTitle: 'Mit dem gewählten Online-Dienst übersetzen', onlineRunning: 'Wird online übersetzt…',
@@ -114,13 +137,15 @@ function immersiveUI(config, transport) {
       saved: '★ Zur Vokabelliste hinzugefügt: {0}', removed: 'Aus der Vokabelliste entfernt: {0}', vocabFailed: 'Vokabelliste konnte nicht aktualisiert werden: {0}',
       noParagraph: 'Kein übersetzbarer Absatz unter der Maus', noNeed: 'Dieser Absatz ist bereits in der Zielsprache',
       translating: 'Wird übersetzt…', paraFailed: '(Übersetzung fehlgeschlagen: {0})',
+      paraFailedReport: 'Übersetzung fehlgeschlagen: {0}',
       fullOn: 'Seitenübersetzung an ({0}). Erneut {1} drücken, um das Original wiederherzustellen.', fullOff: 'Seitenübersetzung aus. Original wiederhergestellt.',
       modeOnly: 'nur Übersetzung', modeBilingual: 'zweisprachig',
       tipLead: 'Tipp: ', tipParagraph: 'auf einen Absatz zeigen und {0} drücken übersetzt ihn an Ort und Stelle', tipPage: '{0} übersetzt die ganze Seite',
       tipJoin: '; ', tipEnd: '.', tipTry: 'Diesen Absatz übersetzen', tipDismiss: 'Verstanden',
       stale: 'Translate Anywhere wurde aktualisiert. Führen Sie "Developer: Reload Window" aus, um die neue Version zu laden.',
-      browserUnavailable: 'Die Browserübersetzung kann keine Verbindung herstellen. Laden Sie zuerst diese Browserseite neu. Falls das Problem bleibt, laden Sie das VS Code-Fenster neu und führen Sie "Translate Anywhere: Show Status" aus.'
-    }
+      browserUnavailable: 'Die Browserübersetzung kann keine Verbindung herstellen. Laden Sie zuerst diese Browserseite neu. Falls das Problem bleibt, laden Sie das VS Code-Fenster neu und führen Sie "Translate Anywhere: Show Status" aus.',
+            report: 'Problem melden\u2026', reportHint: '\u00D6ffnen Sie die Translate-Anywhere-Seitenleiste, dann Feedback, oder f\u00FChren Sie "Translate Anywhere: Report Issue" aus.'
+    },
   };
   const uiStrings = () => {
     const lang = String(settings.uiLanguage).toLowerCase();
@@ -196,45 +221,86 @@ function immersiveUI(config, transport) {
     disabled = !data.enabled;
     settings = { ...DEFAULTS, ...(data.settings || {}) };
     settings.shortcuts = { ...DEFAULTS.shortcuts, ...(data.settings?.shortcuts || {}) };
-    const stale = config.uiHash ? data.uiHash && data.uiHash !== config.uiHash : config.version && data.version && data.version !== config.version;
-    if (stale && !staleWarned) {
-      staleWarned = true;
-      for (const notify of toasters) notify(t('stale'), 8000);
+    const stale = !!(config.version && data.version && data.version !== config.version);
+    if (!stale) {
+      staleSince = undefined;
+      staleWarned = false;
+      for (const dismiss of dismissStaleWarnings) dismiss();
+      dismissStaleWarnings = [];
+    } else {
+      if (staleSince === undefined) staleSince = Date.now();
+      if (!staleWarned && Date.now() - staleSince >= staleWarningDelay) {
+        staleWarned = true;
+        notifyProblem('stale-bridge', () => { dismissStaleWarnings = toasters.map(notify => notify(t('stale'), 8000)); });
+      }
     }
   }
+  const transientRetryBudget = 3000;
+  const retryWait = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    const timer = setTimeout(done, ms);
+    function done() {
+      signal?.removeEventListener('abort', aborted);
+      resolve();
+    }
+    function aborted() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    }
+    signal?.addEventListener('abort', aborted, { once: true });
+  });
+  const combinedSignal = (signal, timeoutMs) => {
+    if (!timeoutMs) return signal;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    if (!signal) return timeout;
+    if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout]);
+    const controller = new AbortController();
+    const abort = event => controller.abort(event.target.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    timeout.addEventListener('abort', abort, { once: true });
+    return controller.signal;
+  };
+  async function fetchWithTransientRetry(fetchOnce, { signal, timeoutMs = 0 } = {}) {
+    const started = Date.now();
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await fetchOnce(combinedSignal(signal, timeoutMs));
+      } catch (error) {
+        const temporary = error instanceof TypeError || /\bECONNREFUSED\b|\bFailed to fetch\b/i.test(String(error?.message));
+        if (!temporary || signal?.aborted || attempt >= 19 || Date.now() - started >= transientRetryBudget) throw error;
+        await retryWait(Math.min(150, transientRetryBudget - (Date.now() - started)), signal);
+        continue;
+      }
+      if (response.status !== 503 || attempt >= 19 || Date.now() - started >= transientRetryBudget || signal?.aborted) return response;
+      await response.body?.cancel();
+      await retryWait(Math.min(150, transientRetryBudget - (Date.now() - started)), signal);
+    }
+  }
+  const isTimeout = error => error?.name === 'TimeoutError' || /\btimed? ?out\b/i.test(String(error?.message));
   async function request(route, payload = {}) {
     if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
-    const response = await bridgeFetch(config.endpoint + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-      body: JSON.stringify(typeof payload === 'string' ? { text: payload } : payload),
-      signal: AbortSignal.timeout(5000)
-    });
+    const response = await fetchWithTransientRetry(requestSignal => {
+      if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
+      return bridgeFetch(config.endpoint + route, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
+        body: JSON.stringify(typeof payload === 'string' ? { text: payload } : payload),
+        signal: requestSignal
+      });
+    }, { timeoutMs: 5000 });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return data;
   }
   async function streamAI(text, signal, onDelta, mode = 'selection') {
-    let response;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        response = await bridgeFetch(config.endpoint + '/ai', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-          body: JSON.stringify({ text, mode }),
-          signal
-        });
-      } catch (error) {
-        const temporary = error instanceof TypeError || /\bECONNREFUSED\b|\bFailed to fetch\b/i.test(String(error?.message));
-        if (attempt >= 19 || signal?.aborted || !temporary) throw error;
-        await new Promise(resolve => setTimeout(resolve, 150));
-        if (signal?.aborted) throw signal.reason;
-        continue;
-      }
-      if (response.status !== 503 || attempt >= 19) break;
-      await response.body?.cancel();
-      await new Promise(resolve => setTimeout(resolve, 150));
-    }
+    const response = await fetchWithTransientRetry(requestSignal => bridgeFetch(config.endpoint + '/ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
+      body: JSON.stringify({ text, mode }),
+      signal: requestSignal
+    }), { signal });
     if (!(response.headers.get('content-type') || '').includes('ndjson')) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -339,6 +405,7 @@ function immersiveUI(config, transport) {
       .imt-star.imt-on{color:#e8a317!important;opacity:1!important}
       .imt-star.imt-on svg{fill:currentColor!important}
       .imt-panel p{margin:6px 0 0!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important}
+      .imt-result-muted{opacity:.6!important;font-style:italic!important}
       .imt-panel small{opacity:.7!important}
       .imt-foot{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;margin-top:8px!important}
       .imt-foot:empty{display:none!important}
@@ -359,6 +426,9 @@ function immersiveUI(config, transport) {
       .imt-only>.imt-trans,.imt-only>:is(${KEPT}){font-size:var(--imt-fs)!important;line-height:var(--imt-lh)!important}
       .imt-only>.imt-trans{display:inline!important;margin:0!important;opacity:1!important;font-weight:inherit!important}
       .imt-toast{position:fixed!important;left:50%!important;bottom:24px!important;transform:translateX(-50%)!important;padding:6px 14px!important;border-radius:6px!important;background:var(--vscode-editorWidget-background,#252526)!important;color:var(--vscode-editorWidget-foreground,#eee)!important;border:1px solid var(--vscode-widget-border,#777)!important;z-index:2147483647!important;font:13px/1.5 var(--vscode-font-family,system-ui)!important;pointer-events:none!important}
+      .imt-toast.imt-toast-actionable{pointer-events:auto!important}
+      .imt-toast button:focus-visible{outline:1px solid var(--vscode-focusBorder,#007acc)!important;outline-offset:2px!important}
+      .imt-toast button{margin-left:10px!important;padding:1px 8px!important;border:1px solid var(--vscode-button-border,transparent)!important;border-radius:3px!important;background:var(--vscode-button-background,#0e639c)!important;color:var(--vscode-button-foreground,#fff)!important;font:inherit!important;cursor:pointer!important}
     `;
     // An extension's CSP may permit no inline styles at all. Constructed style sheets are not subject to
     // style-src, so other extensions' webviews get the rules that way, falling back to the <style> element.
@@ -472,7 +542,11 @@ function immersiveUI(config, transport) {
     const ai = doc.createElement('button');
     ai.type = 'button';
     ai.className = 'imt-ai';
-    foot.append(source, ai);
+    const report = doc.createElement('button');
+    report.type = 'button';
+    report.className = 'imt-report';
+    report.hidden = true;
+    foot.append(source, report, ai);
     // One-time hint that long text is quicker with the paragraph / page shortcuts.
     const tip = doc.createElement('div');
     tip.className = 'imt-tip';
@@ -498,6 +572,8 @@ function immersiveUI(config, transport) {
       ai.textContent = engineText('Button');
       ai.title = engineText('Title');
       ai.hidden = settings.translationEngine === 'offline';
+      report.textContent = t('report');
+      report.setAttribute('aria-label', t('report'));
       setStar(star.classList.contains('imt-on'));
     }
     function setStar(saved) {
@@ -521,13 +597,40 @@ function immersiveUI(config, transport) {
       return x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8;
     };
     let lookupPromise;
+    let lookupRequest = () => Promise.resolve({ found: false });
+    let lookupRetried = false;
     let aiController;
     let aiStartedFor = -1;
     let haveTranslation = false;
+    let currentErrorReport;
+    const clearErrorReport = () => { currentErrorReport = undefined; report.hidden = true; };
+    const showErrorReport = (code, detail) => {
+      currentErrorReport = { code, detail: String(detail || '').slice(0, 300), area: config.browser ? 'browser' : 'selection' };
+      report.hidden = false;
+    };
+    const sendErrorReport = async issue => {
+      try { await request('/feedback', issue); }
+      catch { notifyProblem('report-open', () => toast(t('reportHint'), 6000), { userInitiated: true }); }
+    };
+    // Full-page paragraph failures are background bursts; ordinary paragraph shortcuts are direct user actions.
+    const offerParagraphReport = (error, fullPage) => {
+      const issue = {
+        code: 'paragraph-failed', detail: String(error?.message || '').slice(0, 300),
+        area: config.browser ? 'browser' : fullPage ? 'fullPage' : 'paragraph'
+      };
+      notifyProblem('paragraph-failed', () => toast(t('paraFailedReport', error?.message || ''), 8000, {
+        label: t('report'),
+        run: event => {
+          if (config.browser && !event.isTrusted) return;
+          sendErrorReport(issue);
+        }
+      }), { userInitiated: !fullPage });
+    };
     const hide = () => {
       revision++;
       selected = '';
       haveTranslation = false;
+      clearErrorReport();
       aiController?.abort();
       aiController = undefined;
       dot.hidden = panel.hidden = true;
@@ -648,6 +751,7 @@ function immersiveUI(config, transport) {
       heading.title = selected;
       phonetic.textContent = '';
       result.textContent = t('looking');
+      result.classList.remove('imt-result-muted');
       source.textContent = '';
       ai.disabled = false;
       ai.textContent = engineText('Button');
@@ -665,13 +769,16 @@ function immersiveUI(config, transport) {
       const german = looksGerman(selected, selection);
       const key = (german ? 'de:' : 'en:') + selected.toLowerCase();
       const dictionary = /^zh/i.test(settings.targetLanguage) && selected.length <= 64;
-      lookupPromise = !dictionary ? Promise.resolve({ found: false })
-        : cache.has(key) ? Promise.resolve(cache.get(key))
-        : request('/lookup', german ? { text: selected, lang: 'de' } : selected).then(data => {
-          if (cache.size >= 500) cache.delete(cache.keys().next().value);
-          cache.set(key, data);
-          return data;
-        });
+      lookupRequest = !dictionary ? () => Promise.resolve({ found: false })
+        : () => cache.has(key) ? Promise.resolve(cache.get(key))
+          : request('/lookup', german ? { text: selected, lang: 'de' } : selected).then(data => {
+            if (data.unavailable) return data;
+            if (cache.size >= 500) cache.delete(cache.keys().next().value);
+            cache.set(key, data);
+            return data;
+          });
+      lookupRetried = false;
+      lookupPromise = lookupRequest();
       lookupPromise.catch(error => console.error('[Translate Anywhere] Dictionary request failed:', error.message));
     }
     async function show() {
@@ -680,25 +787,63 @@ function immersiveUI(config, transport) {
       openPanel();
       maybeTip();
       if (aiStartedFor === id) return;
-      try {
-        const data = await lookupPromise;
-        if (revision !== id || aiStartedFor === id) return;
-        if (!data.found) {
-          // Dictionary misses use only the engine selected by the user.
-          phonetic.textContent = '';
-          if (settings.translationEngine === 'offline') result.textContent = t('offlineNotFound');
-          else if (settings.autoAI !== false) runAI();
-          else result.textContent = t(settings.translationEngine === 'online' ? 'onlineNotFound' : 'notFound');
-          return;
+      // Right after a window opens the extension host may still be loading the dictionary; say so instead of
+      // leaving "Looking up…" on screen, and never turn a slow lookup into an error.
+      const slowLookup = setTimeout(() => {
+        if (revision === id && aiStartedFor !== id && result.textContent === t('looking')) {
+          result.textContent = t('dictLoading');
+          result.classList.add('imt-result-muted');
         }
-        result.textContent = data.translation.replace(/\\n/g, '\n');
-        haveTranslation = true;
-        phonetic.textContent = data.phonetic ? `/${data.phonetic}/` : '';
-        source.textContent = data.source;
-        placePanel();
-      } catch (error) {
-        if (revision === id) result.textContent = t('lookupFailed', error.message);
+      }, 1500);
+      let data;
+      try { data = await lookupPromise; }
+      catch (error) {
+        if (isTimeout(error)) data = { found: false, unavailable: true, loading: true };
+        else if (lookupRetried || revision !== id) {
+          clearTimeout(slowLookup);
+          if (revision === id) {
+            result.textContent = t('lookupFailed', error.message);
+            showErrorReport('lookup-failed', error.message);
+          }
+          return;
+        } else {
+          lookupRetried = true;
+          lookupPromise = lookupRequest();
+          lookupPromise.catch(retryError => console.error('[Translate Anywhere] Dictionary retry failed:', retryError.message));
+          try { data = await lookupPromise; }
+          catch (retryError) {
+            clearTimeout(slowLookup);
+            if (isTimeout(retryError)) data = { found: false, unavailable: true, loading: true };
+            else {
+              if (revision === id) {
+                result.textContent = t('lookupFailed', retryError.message);
+                showErrorReport('lookup-failed', retryError.message);
+              }
+              return;
+            }
+          }
+        }
       }
+      clearTimeout(slowLookup);
+      if (revision !== id || aiStartedFor === id) return;
+      clearErrorReport();
+      if (!data.found) {
+        // Dictionary misses use only the engine selected by the user.
+        phonetic.textContent = '';
+        if (settings.translationEngine === 'offline') {
+          result.textContent = t(data.loading ? 'dictNotReady' : 'offlineNotFound');
+          result.classList.toggle('imt-result-muted', !!data.loading);
+        }
+        else if (settings.autoAI !== false) runAI();
+        else if (data.loading) { result.textContent = t('dictNotReadyAction', engineText('Button')); result.classList.add('imt-result-muted'); }
+        else result.textContent = t(settings.translationEngine === 'online' ? 'onlineNotFound' : 'notFound');
+        return;
+      }
+      result.textContent = data.translation.replace(/\\n/g, '\n');
+      haveTranslation = true;
+      phonetic.textContent = data.phonetic ? `/${data.phonetic}/` : '';
+      source.textContent = data.source;
+      placePanel();
     }
     dot.addEventListener('pointerenter', event => { if ((!config.browser || event.isTrusted) && armed) show(); });
     const endDrag = () => {
@@ -821,13 +966,19 @@ function immersiveUI(config, transport) {
     }, true);
     win.addEventListener('resize', hide);
     close.addEventListener('click', hide);
+    report.addEventListener('click', event => {
+      if (config.browser && !event.isTrusted) return;
+      if (currentErrorReport) sendErrorReport(currentErrorReport);
+    });
     ai.addEventListener('click', event => { if (!config.browser || event.isTrusted) runAI(); });
     async function runAI() {
       const id = revision;
       const text = selected;
       if (!text || ai.disabled || settings.translationEngine === 'offline') return;
       aiStartedFor = id;
+      result.classList.remove('imt-result-muted');
       haveTranslation = false;
+      clearErrorReport();
       ai.disabled = true;
       result.textContent = engineText('Running');
       source.textContent = '';
@@ -843,10 +994,15 @@ function immersiveUI(config, transport) {
         if (revision !== id) return;
         result.textContent = data.translation;
         haveTranslation = true;
+        clearErrorReport();
         source.textContent = data.source;
         placePanel();
       } catch (error) {
-        if (revision === id) result.textContent = t(settings.translationEngine === 'online' ? 'onlineFailed' : 'aiFailed', error.message);
+        if (revision === id) {
+          const online = settings.translationEngine === 'online';
+          result.textContent = t(online ? 'onlineFailed' : 'aiFailed', error.message);
+          showErrorReport(online ? 'online-failed' : 'ai-failed', error.message);
+        }
       } finally {
         clearTimeout(timer);
         activeControllers.delete(controller);
@@ -871,7 +1027,14 @@ function immersiveUI(config, transport) {
         if (selected === text) setStar(!!data.saved);
         toast(data.saved ? t('saved', text) : t('removed', text));
       } catch (error) {
-        toast(t('vocabFailed', error.message));
+        const issue = { code: 'vocab-failed', detail: String(error.message || '').slice(0, 300), area: config.browser ? 'browser' : 'selection' };
+        notifyProblem('vocab-failed', () => toast(t('vocabFailed', error.message), 6000, {
+          label: t('report'),
+          run: event => {
+            if (config.browser && !event.isTrusted) return;
+            sendErrorReport(issue);
+          }
+        }), { userInitiated: true });
       } finally {
         star.disabled = false;
       }
@@ -970,20 +1133,35 @@ function immersiveUI(config, transport) {
     let mutations;
     let rescanTimer = 0;
     let toastTimer;
+    let toastSequence = 0;
     let pointerX = -1;
     let pointerY = -1;
     const hovered = () => pointerX < 0 ? null : doc.elementFromPoint(pointerX, pointerY);
-    function toast(message, duration = 2200) {
+    function toast(message, duration = 2200, action) {
+      const current = ++toastSequence;
       let node = doc.querySelector('.imt-toast');
       if (!node) {
         node = doc.createElement('div');
         node.className = 'imt-toast';
         doc.body.append(node);
       }
-      node.textContent = message;
+      node.replaceChildren(doc.createTextNode(message));
+      node.classList.toggle('imt-toast-actionable', !!action);
+      if (action) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.textContent = action.label;
+        button.addEventListener('click', event => action.run(event));
+        node.append(button);
+      }
       node.hidden = false;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => { node.hidden = true; }, duration);
+      return () => {
+        if (current !== toastSequence) return;
+        clearTimeout(toastTimer);
+        node.hidden = true;
+      };
     }
     if (scope === 'workbench' || scope === 'browser') toasters.push(toast);
     const WORKBENCH_CHROME = '.monaco-toolbar,.monaco-action-bar,.chat-input-toolbars,.chat-secondary-toolbar,' +
@@ -1376,6 +1554,7 @@ function immersiveUI(config, transport) {
         span.classList.remove('imt-loading');
         showOriginal(block);
         span.textContent = t('paraFailed', error.message);
+        offerParagraphReport(error, fullFor(block));
       } finally {
         activeControllers.delete(controller);
         if (jobs.get(block)?.controller === controller) jobs.delete(block);
@@ -1705,33 +1884,61 @@ function immersiveUI(config, transport) {
   let statusRequest = 0;
   let statusesPending = 0;
   let browserUnavailableWarned = false;
+  let browserFailureSince;
+  let dismissBrowserWarnings = [];
+  let statusRecoveryTimer;
+  let statusFailureAttempt = 0;
+  const browserWarningDelay = 30000;
+  const statusRecoveryDelays = [1000, 2000, 4000, 8000];
+  const clearStatusRecovery = () => {
+    clearTimeout(statusRecoveryTimer);
+    statusRecoveryTimer = undefined;
+  };
+  const scheduleStatusRecovery = () => {
+    const delay = statusRecoveryDelays[statusFailureAttempt++];
+    if (delay === undefined || !runtimeIsActive()) return;
+    statusRecoveryTimer = setTimeout(() => {
+      statusRecoveryTimer = undefined;
+      refreshStatus();
+    }, delay);
+  };
   async function refreshStatus() {
-    if (!runtimeIsActive()) return;
+    if (!runtimeIsActive() || statusesPending) return;
+    clearStatusRecovery();
     const current = ++statusRequest;
     statusesPending++;
     try {
-      let data;
-      try {
-        data = await request('/status');
-      } catch (error) {
-        if (current !== statusRequest) return;
-        await new Promise(resolve => setTimeout(resolve, 300));
-        if (current !== statusRequest) return;
-        data = await request('/status');
-      }
-      if (current !== statusRequest) return;
+      const data = await request('/status');
+      if (current !== statusRequest || !runtimeIsActive()) return;
+      for (const dismiss of dismissBrowserWarnings) dismiss();
+      dismissBrowserWarnings = [];
+      browserFailureSince = undefined;
+      statusFailureAttempt = 0;
       applyStatus(data);
       browserUnavailableWarned = false;
       for (const listener of statusListeners) listener();
     } catch (error) {
-      if (current !== statusRequest) return;
+      if (current !== statusRequest || !runtimeIsActive()) return;
       disabled = true;
       for (const listener of statusListeners) listener();
       console.error('[Translate Anywhere] Extension bridge unavailable:', error.message);
-      if (config.browser && !browserUnavailableWarned) {
-        browserUnavailableWarned = true;
-        for (const notify of toasters) notify(t('browserUnavailable'), 10000);
+      if (config.browser) {
+        if (browserFailureSince === undefined) browserFailureSince = Date.now();
+        if (!browserUnavailableWarned && Date.now() - browserFailureSince >= browserWarningDelay) {
+          browserUnavailableWarned = true;
+          notifyProblem('browser-unavailable', () => {
+            dismissBrowserWarnings = toasters.map(notify => notify(t('browserUnavailable'), 10000, {
+              label: t('report'),
+              run: event => {
+                if (!event.isTrusted) return;
+                request('/feedback', { code: 'browser-unavailable', detail: String(error.message || '').slice(0, 300), area: 'browser' })
+                  .catch(() => { for (const hint of toasters) hint(t('reportHint'), 8000); });
+              }
+            }));
+          });
+        }
       }
+      scheduleStatusRecovery();
     } finally {
       statusesPending--;
     }

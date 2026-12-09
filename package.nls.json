@@ -73,5 +73,6 @@
   "command.openMarkdownAsPreview": "Open Markdown Files as Preview by Default",
   "command.openMarkdownAsText": "Open Markdown Files as Text by Default",
   "command.openSurfaceSettings": "Choose Where to Translate",
-  "command.openSidebar": "Open the Sidebar"
+  "command.openSidebar": "Open the Sidebar",
+  "config.feedback.problemBadge": "Show a sidebar/activity-bar badge and open Feedback automatically when Translate Anywhere records a new extension problem. Turning it off keeps problems available passively in Feedback and makes no automatic network request."
 }

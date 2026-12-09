@@ -43,7 +43,7 @@ const STRINGS = {
     fastest: 'Fastest: {0} · {1}', recommendedPick: 'Recommended: {0} · {1}', firstWords: 'first words {0}', useIt: 'Use it', speedNone: 'No model answered within 20 seconds.',
     speedUnauthorized: '{0} not authorized yet, so not measured. Choose one and click "Allow access".', close: 'Close', apiKey: 'API key', keySaved: 'Saved in the OS keychain',
     keyMissing: 'Not set', keyOptional: 'Optional', setKey: 'Set key', getKey: 'Get a key', fetch: 'Fetch list', fetching: 'Loading…',
-    baseUrl: 'API base URL', noModels: 'No VS Code language model available. Sign in to GitHub Copilot or pick another provider.',
+    baseUrl: 'API base URL', noModels: 'No VS Code language model is available. Choose Online or Offline above, or configure an AI provider.',
     vocabulary: 'Vocabulary', vocabEmpty: 'Click ☆ in the translation popup to collect words and sentences here.', vocabMore: '{0} more in the full list →', vocabShowMore: 'Show {0} more ▾', vocabShowLess: 'Show less ▴',
     open: 'Open', export: 'Export CSV', remove: 'Remove…',
     dictionary: 'Offline dictionary', dictReady: 'Ready · {0} entries · {1}', dictLoading: 'Loading…', dictDownloading: 'Downloading… {0}',
@@ -65,7 +65,13 @@ const STRINGS = {
     fbBorrow: 'This borrows VS Code’s GitHub sign-in once, just to post the issue. Nothing is stored.',
     fbOpened: 'Opened in your browser — review it there, then submit.', fbCopied: 'Copied. Paste it into a new GitHub issue.',
     fbOpenedCopied: 'Too long for a link: opened in your browser, with the full text on your clipboard to paste in.',
-    fbPosted: 'Thank you — posted as #{0}.', fbView: 'View', fbNotPosted: 'Not posted. You can still open it on GitHub.'
+    fbPosted: 'Thank you — posted as #{0}.', fbView: 'View', fbNotPosted: 'Not posted. You can still open it on GitHub.',
+    fbPrefilled: 'Nothing has been sent. Review the draft before choosing Open, Copy or Post.',
+    fbProblems: 'Translate Anywhere ran into {0} problem(s) in this session. Latest: {1}',
+    fbProblemsUse: 'Add to report', fbProblemsIgnore: 'Ignore', fbProblemsDisable: "Don't show badge",
+    fbBadgeOff: 'Problem badge is off', fbProblemsEnable: 'Turn on',
+    fbProblemsBadge: '{0} problem(s) in Translate Anywhere \u2014 click to review',
+    problemLabels: { 'lookup-failed': 'Dictionary lookup failure', 'ai-failed': 'AI translation failure', 'online-failed': 'Online translation failure', 'vocab-failed': 'Vocabulary update failure', 'integration-failed': 'VS Code integration failure', 'command-failed': 'Command failure', 'dictionary-download-failed': 'Dictionary download failure', 'browser-unsupported': 'Browser integration failure', 'paragraph-failed': 'Paragraph translation failure', 'browser-unavailable': 'Browser connection failure', 'extension-error': 'Internal error' }
   },
   zh: {
     integration: '界面集成', active: '已启用', off: '未启用', enable: '启用 / 修复', disable: '禁用并恢复',
@@ -129,7 +135,13 @@ const STRINGS = {
     fbBorrow: '会借用一次 VS Code 的 GitHub 登录，仅用于发布这条 Issue，不做保存。',
     fbOpened: '已在浏览器打开，确认无误后提交即可。', fbCopied: '已复制，可粘贴到新的 GitHub Issue。',
     fbOpenedCopied: '内容较长，已在浏览器打开，完整内容已复制，粘贴进去即可。',
-    fbPosted: '谢谢！已发布为 #{0}。', fbView: '查看', fbNotPosted: '未发布。仍可在 GitHub 打开后提交。'
+    fbPosted: '谢谢！已发布为 #{0}。', fbView: '查看', fbNotPosted: '未发布。仍可在 GitHub 打开后提交。',
+    fbPrefilled: '还\u6ca1\u6709\u53d1\u9001\u4efb\u4f55\u5185\u5bb9\u3002\u8bf7\u5148\u68c0\u67e5\u8349\u7a3f\uff0c\u518d\u9009\u62e9\u6253\u5f00\u3001\u590d\u5236\u6216\u53d1\u5e03\u3002',
+    fbProblems: 'Translate Anywhere 本次运行中遇到 {0} 个问题。最近一次：{1}',
+    fbProblemsUse: '\u586b\u5165\u53cd\u9988', fbProblemsIgnore: '\u5ffd\u7565', fbProblemsDisable: '\u4e0d\u518d\u663e\u793a\u89d2\u6807',
+    fbBadgeOff: '\u95ee\u9898\u89d2\u6807\u5df2\u5173\u95ed', fbProblemsEnable: '\u91cd\u65b0\u5f00\u542f',
+    fbProblemsBadge: 'Translate Anywhere \u9047\u5230 {0} \u4e2a\u95ee\u9898\uff0c\u70b9\u51fb\u67e5\u770b',
+    problemLabels: { 'lookup-failed': '\u8bcd\u5178\u67e5\u8be2\u5931\u8d25', 'ai-failed': 'AI \u7ffb\u8bd1\u5931\u8d25', 'online-failed': '\u5728\u7ebf\u7ffb\u8bd1\u5931\u8d25', 'vocab-failed': '\u751f\u8bcd\u672c\u66f4\u65b0\u5931\u8d25', 'integration-failed': 'VS Code \u96c6\u6210\u5931\u8d25', 'command-failed': '\u547d\u4ee4\u6267\u884c\u5931\u8d25', 'dictionary-download-failed': '\u8bcd\u5178\u4e0b\u8f7d\u5931\u8d25', 'browser-unsupported': '\u6d4f\u89c8\u5668\u96c6\u6210\u5931\u8d25', 'paragraph-failed': '\u6bb5\u843d\u7ffb\u8bd1\u5931\u8d25', 'browser-unavailable': '\u6d4f\u89c8\u5668\u8fde\u63a5\u5931\u8d25', 'extension-error': '\u5185\u90e8\u9519\u8bef' }
   },
   de: {
     integration: 'Integration', active: 'Aktiv', off: 'Nicht aktiviert', enable: 'Aktivieren / Reparieren', disable: 'Deaktivieren & wiederherstellen',
@@ -195,7 +207,13 @@ const STRINGS = {
     fbBorrow: 'Dafür wird die GitHub-Anmeldung von VS Code einmalig genutzt, nur zum Posten des Issues. Es wird nichts gespeichert.',
     fbOpened: 'Im Browser geöffnet – dort prüfen und absenden.', fbCopied: 'Kopiert. In ein neues GitHub-Issue einfügen.',
     fbOpenedCopied: 'Zu lang für einen Link: im Browser geöffnet, der vollständige Text liegt zum Einfügen in der Zwischenablage.',
-    fbPosted: 'Danke – als #{0} gepostet.', fbView: 'Ansehen', fbNotPosted: 'Nicht gepostet. Sie können es weiterhin auf GitHub öffnen.'
+    fbPosted: 'Danke – als #{0} gepostet.', fbView: 'Ansehen', fbNotPosted: 'Nicht gepostet. Sie können es weiterhin auf GitHub öffnen.',
+    fbPrefilled: 'Es wurde nichts gesendet. Pr\u00FCfen Sie den Entwurf, bevor Sie \u00D6ffnen, Kopieren oder Posten w\u00E4hlen.',
+    fbProblems: 'Translate Anywhere hatte in dieser Sitzung {0} Problem(e). Zuletzt: {1}',
+    fbProblemsUse: 'In Meldung \u00fcbernehmen', fbProblemsIgnore: 'Ignorieren', fbProblemsDisable: 'Kein Badge anzeigen',
+    fbBadgeOff: 'Problem-Badge ist aus', fbProblemsEnable: 'Einschalten',
+    fbProblemsBadge: '{0} Problem(e) in Translate Anywhere \u2014 zum Pr\u00fcfen klicken',
+    problemLabels: { 'lookup-failed': 'W\u00f6rterbuchsuche fehlgeschlagen', 'ai-failed': 'KI-\u00dcbersetzung fehlgeschlagen', 'online-failed': 'Online-\u00dcbersetzung fehlgeschlagen', 'vocab-failed': 'Vokabelliste konnte nicht aktualisiert werden', 'integration-failed': 'VS-Code-Integration fehlgeschlagen', 'command-failed': 'Befehl fehlgeschlagen', 'dictionary-download-failed': 'W\u00f6rterbuch-Download fehlgeschlagen', 'browser-unsupported': 'Browserintegration fehlgeschlagen', 'paragraph-failed': 'Absatz\u00fcbersetzung fehlgeschlagen', 'browser-unavailable': 'Browserverbindung fehlgeschlagen', 'extension-error': 'Interner Fehler' }
   }
 };
 
@@ -209,6 +227,9 @@ class SettingsPanel {
     this.language = undefined;
     this.pending = undefined;
     this.focusTarget = undefined;
+    this.pendingFeedback = undefined;
+    this.problemFocusToken = 0;
+    this.problemLocatedThrough = 0;
   }
 
   resolveWebviewView(view) {
@@ -217,13 +238,19 @@ class SettingsPanel {
     view.webview.onDidReceiveMessage(message => this.receive(message).catch(error =>
       this.post({ type: 'error', message: error instanceof Error ? error.message : String(error) })));
     view.onDidChangeVisibility(() => { if (view.visible) this.refresh(); });
-    view.onDidDispose(() => { this.view = undefined; this.language = undefined; });
+    view.onDidDispose(() => { this.view = undefined; this.language = undefined; this.focusTarget = undefined; this.problemFocusToken = 0; });
     this.refresh();
   }
 
   // Scrolls to and highlights a control (e.g. the model list); kept until the page confirms, since the view may still be loading.
   focus(target) {
     this.focusTarget = target;
+    this.refresh();
+  }
+
+  prefillFeedback(prefill) {
+    this.pendingFeedback = prefill;
+    this.focusTarget = 'feedbackText';
     this.refresh();
   }
 
@@ -234,12 +261,23 @@ class SettingsPanel {
       this.pending = undefined;
       if (!this.view) return;
       const state = await this.api.state();
+      const unseenThrough = state.problems?.unseenThrough || 0;
+      if (this.view.visible && !this.focusTarget && state.problemBadgeEnabled !== false && state.problems?.count > 0 &&
+          unseenThrough > this.problemLocatedThrough && this.problemFocusToken !== unseenThrough) {
+        this.focusTarget = 'fbProblems';
+        this.problemFocusToken = unseenThrough;
+      }
       const language = STRINGS[state.uiLanguage] ? state.uiLanguage : 'en';
       if (language !== this.language) {
         this.language = language;
         this.view.webview.html = this.html({ ...STRINGS.en, ...STRINGS[language] });
       }
-      this.post({ type: 'state', state, focus: this.focusTarget });
+      this.post({ type: 'state', state, focus: this.focusTarget, prefill: this.pendingFeedback });
+      try {
+        this.view.badge = state.problems?.count > 0
+          ? { value: state.problems.count, tooltip: ((STRINGS[language] || STRINGS.en).fbProblemsBadge || STRINGS.en.fbProblemsBadge).replace('{0}', String(state.problems.count)) }
+          : undefined;
+      } catch { /* badges need VS Code 1.72+ */ }
     }, 50);
   }
 
@@ -250,7 +288,21 @@ class SettingsPanel {
   async receive(message) {
     switch (message.type) {
       case 'ready': return this.refresh();
-      case 'focused': this.focusTarget = undefined; return undefined;
+      case 'focused': {
+        const target = this.focusTarget;
+        this.focusTarget = undefined;
+        if (target === 'fbProblems') {
+          const through = this.problemFocusToken;
+          this.problemFocusToken = 0;
+          if (through) {
+            this.problemLocatedThrough = Math.max(this.problemLocatedThrough, through);
+            await this.api.markProblemsSeen?.(through);
+            return this.refresh();
+          }
+        }
+        return undefined;
+      }
+      case 'feedbackPrefilled': this.pendingFeedback = undefined; return undefined;
       case 'update': await this.api.update(message.key, message.value); return this.refresh();
       case 'command':
         if (!/^translateAnywhere\.\w+$/.test(message.command)) return undefined;
@@ -274,11 +326,18 @@ class SettingsPanel {
       case 'removeDotIcon': await this.api.removeDotIcon(); return this.refresh();
       case 'resetDot': await this.api.resetDot(); return this.refresh();
       case 'dismissReleaseLine': await this.api.dismissReleaseLine(); return this.refresh();
+      case 'reportProblem': await this.api.reportProblem?.(); return undefined;
+      case 'dismissProblems': this.api.dismissProblems?.(); return this.refresh();
+      case 'setProblemBadge': await this.api.setProblemBadge?.(message.enabled === true); return this.refresh();
       case 'feedbackInfo': this.post({ type: 'feedbackInfo', ...await this.api.feedbackInfo() }); return undefined;
       case 'feedback': {
         const action = ['open', 'copy', 'post'].includes(message.action) ? message.action : undefined;
         if (!action) return undefined;
-        try { this.post({ type: 'feedbackDone', action, ...await this.api.sendFeedback(action, String(message.kind || ''), String(message.text || ''), String(message.area || '')) }); }
+        try {
+          const result = await this.api.sendFeedback(action, String(message.kind || ''), String(message.text || ''), String(message.area || ''));
+          this.post({ type: 'feedbackDone', action, ...result });
+          if (result?.ok && this.api.dismissProblems) { this.api.dismissProblems(); this.refresh(); }
+        }
         catch (error) { this.post({ type: 'feedbackDone', action, ok: false, error: error instanceof Error ? error.message : String(error) }); }
         return undefined;
       }
@@ -401,6 +460,13 @@ class SettingsPanel {
   .note button.icon { opacity: .6; }
   .note button.icon:hover { opacity: 1; background: transparent; }
   /* Feedback: choice chips, a plain text field and a disclosed attachment. */
+  .problem-notice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 3px 8px; margin: 4px 0 8px; padding: 5px 7px;
+    overflow: hidden; border-left: 2px solid var(--vscode-editorWarning-foreground, var(--vscode-inputValidation-warningBorder));
+    background: var(--vscode-inputValidation-warningBackground, var(--vscode-textBlockQuote-background, transparent)); }
+  .problem-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .problem-actions { white-space: nowrap; font-size: 11px; }
+  .badge-off { font-size: 11px; }
+  .problem-notice:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
   .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
   button.chip { padding: 1px 9px; border-radius: 10px; font-size: 12px; color: inherit; background: transparent;
     border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.35)); }
@@ -547,7 +613,8 @@ class SettingsPanel {
   </div>
 </details>
 <details class="sec" data-sec="feedback" id="feedbackSec">
-  <summary>${s.fbTitle}</summary>
+  <summary>${s.fbTitle}<span class="badge" id="fbBadge" hidden></span></summary>
+  <div class="muted problem-notice" id="fbProblems" hidden><span class="problem-text" id="fbProblemsText"></span><span class="problem-actions"><a id="fbProblemsUse" role="button" tabindex="0">${s.fbProblemsUse}</a> &middot; <a id="fbProblemsIgnore" role="button" tabindex="0">${s.fbProblemsIgnore}</a> &middot; <a id="fbProblemsDisable" role="button" tabindex="0">${s.fbProblemsDisable}</a></span></div>
   <div class="chips" role="radiogroup" aria-label="${s.fbTitle}">
     <button class="chip" role="radio" data-kind="bug" aria-checked="true">${s.fbBug}</button><button class="chip" role="radio" data-kind="idea" aria-checked="false">${s.fbIdea}</button><button class="chip" role="radio" data-kind="praise" aria-checked="false">${s.fbPraise}</button><button class="chip" role="radio" data-kind="other" aria-checked="false">${s.fbOther}</button>
   </div>
@@ -557,10 +624,11 @@ class SettingsPanel {
   <div class="muted">${s.fbImage}</div>
   <div class="muted">${s.fbAttached} <a id="fbDiagToggle" role="button" tabindex="0" aria-controls="fbDiag" aria-expanded="false">${s.fbShow}</a></div>
   <pre class="diag" id="fbDiag" hidden></pre>
-  <div class="buttons" id="fbButtons"><button class="primary" id="fbOpen">${s.fbOpen}</button><button id="fbCopy">${s.fbCopy}</button><button id="fbPost" hidden></button></div>
+  <div class="buttons" id="fbButtons"><button class="primary" id="fbPost" hidden></button><button id="fbOpen">${s.fbOpen}</button><button id="fbCopy">${s.fbCopy}</button></div>
   <div class="confirm" id="fbConfirm" hidden><span id="fbConfirmText"></span><div class="muted">${s.fbBorrow}</div>
     <div class="buttons"><button class="primary" id="fbConfirmYes">${s.fbConfirmYes}</button><button id="fbConfirmNo">${s.fbCancel}</button></div></div>
   <div class="muted" id="fbStatus" role="status" aria-live="polite"></div>
+  <div class="muted badge-off" id="fbBadgeOffLine" hidden>${s.fbBadgeOff} &middot; <a id="fbProblemsEnable" role="button" tabindex="0">${s.fbProblemsEnable}</a></div>
 </details>
 <footer><a data-command="translateAnywhere.openSurfaceSettings">${s.surfaces}</a><a data-command="translateAnywhere.openSettings">${s.allSettings}</a><a data-command="translateAnywhere.showLog">${s.log}</a><span class="muted end" id="version"></span></footer>
 <script nonce="${nonce}">
@@ -895,7 +963,7 @@ function focusTarget(id) {
   el.classList.remove('flash');
   void el.offsetWidth;
   el.classList.add('flash');
-  vscode.postMessage({ type: 'focused' });
+  vscode.postMessage({ type: 'focused', target: id });
 }
 document.addEventListener('change', event => {
   const el = event.target;
@@ -924,7 +992,7 @@ function toggleVocab() {
   if (!vocabExpanded) $('vocabList').scrollTop = 0;
 }
 $('vocabToggle').addEventListener('click', toggleVocab);
-for (const id of ['vocabToggle', 'vocabMore']) {
+for (const id of ['vocabToggle', 'vocabMore', 'fbProblemsUse', 'fbProblemsIgnore', 'fbProblemsDisable', 'fbProblemsEnable']) {
   $(id).addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
@@ -932,12 +1000,48 @@ for (const id of ['vocabToggle', 'vocabMore']) {
   });
 }
 $('bannerClose').addEventListener('click', () => { $('banner').hidden = true; });
+// Problems recorded by the extension in this session: a quiet path to report them, nothing is sent automatically.
+function renderProblems(problems, badgeEnabled = true) {
+  $('fbProblems').hidden = !problems;
+  $('fbBadge').hidden = !problems || !badgeEnabled || !problems.count;
+  $('fbProblemsDisable').hidden = !problems || !badgeEnabled;
+  $('fbBadgeOffLine').hidden = badgeEnabled;
+  if (!problems) return;
+  $('fbBadge').textContent = String(problems.count);
+  const latest = problems.latest || {};
+  const label = (S.problemLabels || {})[latest.code] || latest.code;
+  const repeat = latest.count > 1 ? ' ?' + latest.count : '';
+  $('fbProblemsText').textContent = fmt(S.fbProblems, problems.total ?? problems.count, label + repeat);
+  $('fbProblemsText').title = latest.code + (latest.detail ? ' - ' + latest.detail : '');
+}
+$('fbProblemsUse').addEventListener('click', () => vscode.postMessage({ type: 'reportProblem' }));
+$('fbProblemsIgnore').addEventListener('click', () => { renderProblems(null); vscode.postMessage({ type: 'dismissProblems' }); });
+$('fbProblemsDisable').addEventListener('click', () => { state.problemBadgeEnabled = false; renderProblems(state.problems, false); vscode.postMessage({ type: 'setProblemBadge', enabled: false }); });
+$('fbProblemsEnable').addEventListener('click', () => vscode.postMessage({ type: 'setProblemBadge', enabled: true }));
 $('releaseClose').addEventListener('click', () => { $('releaseLine').hidden = true; vscode.postMessage({ type: 'dismissReleaseLine' }); });
 $('releaseFeedback').addEventListener('click', () => focusTarget('feedbackText'));
 // Feedback: details load only when the section is opened; nothing leaves VS Code without a click.
 let feedbackKind = 'bug';
 let feedbackAccount = '';
 let feedbackUrl = '';
+function applyFeedbackPrefill(prefill) {
+  if (!prefill || typeof prefill.text !== 'string') return;
+  $('feedbackSec').open = true;
+  if (['bug', 'idea', 'praise', 'other'].includes(prefill.kind)) {
+    feedbackKind = prefill.kind;
+    for (const chip of document.querySelectorAll('[data-kind]')) chip.setAttribute('aria-checked', String(chip.dataset.kind === feedbackKind));
+  }
+  if ([...$('fbArea').options].some(option => option.value === prefill.area)) $('fbArea').value = prefill.area;
+  const text = prefill.text.slice(0, 4000);
+  const errorLine = text.split(/\\n/, 1)[0];
+  const existing = $('feedbackText').value;
+  if (!existing) $('feedbackText').value = text;
+  else if (errorLine && !existing.split(/\\r?\\n/).includes(errorLine)) $('feedbackText').value = (existing + '\\n' + errorLine).slice(0, 4000);
+  feedbackStatus(S.fbPrefilled);
+  focusTarget('feedbackText');
+  vscode.postMessage({ type: 'feedbackPrefilled' });
+}
+
 const feedbackBusy = busy => { for (const id of ['fbOpen', 'fbCopy', 'fbPost', 'fbConfirmYes']) $(id).disabled = busy; };
 function feedbackStatus(text, link) {
   feedbackUrl = link || '';
@@ -1017,8 +1121,10 @@ window.addEventListener('message', ({ data }) => {
   if (data.type === 'state') {
     state = data.state;
     render();
+    renderProblems(state.problems, state.problemBadgeEnabled !== false);
     $('aiError').hidden = true;
     if (data.focus) focusTarget(data.focus);
+    if (data.prefill) applyFeedbackPrefill(data.prefill);
   }
   if (data.type === 'error') { $('bannerText').textContent = data.message; $('banner').hidden = false; }
   if (data.type === 'resizeIcon') resizeIcon(data.data, data.name);

@@ -596,6 +596,7 @@ def browser_bridge_recovery_test(browser, ui):
     adapter = """async (url, opts) => {
       const route = new URL(url).pathname;
       if (route === '/status') {
+        window.statusCalls++;
         if (window.testStatus === 'pending') return new Promise((_resolve, reject) => { window.rejectOldStatus = reject; });
         if (window.testStatus === 'failed') throw new Error('bridge unavailable');
         return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'zh-CN',translationEngine:'offline',
@@ -604,28 +605,259 @@ def browser_bridge_recovery_test(browser, ui):
       return new Response(JSON.stringify({found:true,translation:'LOOKUP RESULT',source:'test'}),
         {status:200,headers:{'content-type':'application/json'}});
     }"""
-    page.add_init_script(f"window.testStatus='pending';({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});")
+    page.add_init_script(f"""
+      window.testStatus='failed'; window.statusCalls=0; window.timeOffset=0;
+      const realNow=Date.now; Date.now=()=>realNow()+window.timeOffset;
+      ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});
+    """)
     page.goto(ORIGIN + "/browser-recovery")
     page.locator(".imt-dot").wait_for(state="attached")
     select_text(page, "one", 0, 7)
-    page.wait_for_timeout(100)
+    page.wait_for_function("window.statusCalls >= 1")
+    page.wait_for_timeout(50)
     assert page.locator(".imt-dot").is_hidden(), "browser UI activated before bridge status"
+    assert page.locator(".imt-toast:visible").count() == 0, "startup failure warned immediately"
+    page.evaluate("window.testStatus='ready'")
+    page.wait_for_function("window.statusCalls >= 2", timeout=2500)
+    select_text(page, "one", 2, 8)
+    page.locator(".imt-dot").wait_for(state="visible", timeout=1000)
+    page.evaluate("window.timeOffset=10000; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(400)
+    assert page.locator(".imt-toast:visible").count() == 0, "slow startup warned after 10 seconds"
+    page.evaluate("window.testStatus='pending'; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_function("typeof window.rejectOldStatus === 'function'")
     page.evaluate("window.testStatus='ready'; window.dispatchEvent(new Event('focus'))")
     page.wait_for_timeout(100)
     page.evaluate("window.rejectOldStatus(new Error('late failure'))")
+    page.wait_for_function("window.statusCalls >= 4", timeout=2500)
     page.wait_for_timeout(100)
-    select_text(page, "one", 2, 8)
-    page.locator(".imt-dot").wait_for(state="visible")
     assert page.locator(".imt-toast").count() == 0, "stale failure replaced a successful status"
     page.evaluate("window.testStatus='failed'; window.dispatchEvent(new Event('focus'))")
-    page.locator(".imt-toast").filter(has_text="内嵌浏览器翻译无法连接").wait_for()
+    page.wait_for_timeout(400)
+    assert page.locator(".imt-toast:visible").count() == 0, "short interruption warned immediately"
     assert page.locator(".imt-dot").is_hidden()
+    page.evaluate("window.timeOffset=39000; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(400)
+    assert page.locator(".imt-toast:visible").count() == 0, "warning appeared before 30 seconds"
+    page.evaluate("window.timeOffset=41000; window.dispatchEvent(new Event('focus'))")
+    page.locator(".imt-toast").filter(has_text="内嵌浏览器翻译无法连接").wait_for()
     page.evaluate("window.testStatus='ready'; window.dispatchEvent(new Event('focus'))")
-    page.wait_for_timeout(100)
+    page.locator(".imt-toast").wait_for(state="hidden")
     select_text(page, "one", 3, 9)
     page.locator(".imt-dot").wait_for(state="visible")
+    page.evaluate("window.testStatus='failed'; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(400)
+    assert page.locator(".imt-toast:visible").count() == 0, "recovery did not reset the warning grace period"
+    page.evaluate("window.timeOffset=72000; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(400)
+    assert page.locator(".imt-toast:visible").count() == 0, "background recovery warning bypassed the 10-minute budget"
     page.close()
-    return "bridge unavailable, actionable warning, stale response and recovery"
+    return "startup and transient failures stay quiet; persistent warning clears and repeats respect the 10-minute budget"
+
+
+def stale_version_warning_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600}, locale="zh-CN")
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='one'>A browser page has useful text.</p></body></html>"
+    ))
+    adapter = """async (url) => {
+      if (new URL(url).pathname === '/status') return new Response(JSON.stringify({
+        enabled:true,version:window.testVersion,uiHash:window.testUiHash,settings:{targetLanguage:'zh-CN',uiLanguage:'zh-CN',translationEngine:'offline',surfaces:{browser:true}}
+      }),{status:200,headers:{'content-type':'application/json'}});
+      return new Response(JSON.stringify({found:true,translation:'x'}),{status:200,headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""
+      window.testUiHash='current'; window.testVersion='1.0.1'; window.timeOffset=0;
+      const realNow=Date.now; Date.now=()=>realNow()+window.timeOffset;
+      ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True, 'uiHash': 'current', 'version': '1.0.1'})},{adapter});
+    """)
+    page.goto(ORIGIN + "/stale-version")
+    page.wait_for_timeout(150)
+    page.evaluate("window.testUiHash='new'; window.timeOffset=22000; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(250)
+    assert page.locator(".imt-toast:visible").count() == 0, "same-package hash mismatch nagged for a reload"
+    page.evaluate("window.testVersion='1.0.0'; window.timeOffset=23000; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_timeout(50)
+    assert page.locator(".imt-toast:visible").count() == 0, "package mismatch warned before 20-second grace"
+    page.evaluate("window.timeOffset=44000; window.dispatchEvent(new Event('focus'))")
+    page.locator(".imt-toast:visible").filter(has_text="Reload Window").wait_for()
+    page.evaluate("window.testVersion='1.0.1'; window.testUiHash='current'; window.dispatchEvent(new Event('focus'))")
+    page.locator(".imt-toast").wait_for(state="hidden")
+    page.close()
+    return "same-version hash mismatch stays quiet; package warning waits 20 seconds and clears on matching status"
+
+
+def lookup_retry_recovery_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='one'>Transient bridge lookup text.</p><p id='two'>One rejected lookup promise.</p></body></html>"
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:'offline',surfaces:{browser:true}}}),{status:200,headers:{'content-type':'application/json'}});
+      if (route === '/vocab') return new Response(JSON.stringify({saved:false}),{status:200,headers:{'content-type':'application/json'}});
+      if (route === '/lookup') {
+        const text = JSON.parse(opts.body).text;
+        window.lookupCalls[text] = (window.lookupCalls[text] || 0) + 1;
+        if (window.lookupCalls[text] === 1) {
+          if (text.includes('Transient')) throw new TypeError('Failed to fetch');
+          throw new Error('temporary handover gap');
+        }
+        return new Response(JSON.stringify({found:true,translation:'RECOVERED',source:'test'}),{status:200,headers:{'content-type':'application/json'}});
+      }
+      return new Response('{}',{status:200,headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""window.lookupCalls={{}}; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/lookup-retry")
+    page.wait_for_timeout(150)
+    for element in ('one', 'two'):
+        select_text(page, element, 0, 8)
+        page.locator(".imt-dot").wait_for(state="visible")
+        page.locator(".imt-dot").hover()
+        page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'RECOVERED'")
+        assert page.locator(".imt-report:visible").count() == 0
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+    calls = page.evaluate("window.lookupCalls")
+    assert all(value == 2 for value in calls.values()), calls
+    page.close()
+    return "lookup retries transient transport errors and reissues a rejected selection once"
+
+
+def error_report_link_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='one'>Dictionary lookup reports failure.</p><p id='two'>AI translation reports failure.</p></body></html>"
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:'ai',autoAI:true,surfaces:{browser:true}}}),{status:200,headers:{'content-type':'application/json'}});
+      if (route === '/vocab') return new Response(JSON.stringify({saved:false}),{status:200,headers:{'content-type':'application/json'}});
+      if (route === '/feedback') { window.feedbackPosts.push(JSON.parse(opts.body)); return new Response(JSON.stringify({queued:true}),{status:200,headers:{'content-type':'application/json'}}); }
+      if (route === '/lookup') {
+        if (window.failLookup) throw new Error('dictionary unavailable');
+        return new Response(JSON.stringify({found:false}),{status:200,headers:{'content-type':'application/json'}});
+      }
+      if (route === '/ai') return new Response(JSON.stringify({error:'model unavailable'}),{status:500,headers:{'content-type':'application/json'}});
+      return new Response('{}',{status:200,headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""window.failLookup=true; window.feedbackPosts=[]; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/error-report")
+    page.wait_for_timeout(150)
+    select_text(page, "one", 0, 10)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.locator(".imt-report:visible").wait_for()
+    page.evaluate("document.querySelector('.imt-report').click()")
+    page.wait_for_timeout(30)
+    assert page.evaluate("window.feedbackPosts.length") == 0, "browser accepted an untrusted Report click"
+    page.locator(".imt-report").click()
+    page.wait_for_function("window.feedbackPosts.length === 1")
+    assert page.evaluate("window.feedbackPosts[0].code") == "lookup-failed"
+    page.keyboard.press("Escape")
+    page.evaluate("getSelection().removeAllRanges(); window.failLookup=false")
+    select_text(page, "two", 0, 10)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.locator(".imt-report:visible").wait_for()
+    page.locator(".imt-report").click()
+    page.wait_for_function("window.feedbackPosts.length === 2")
+    assert page.evaluate("window.feedbackPosts[1].code") == "ai-failed"
+    page.close()
+    return "lookup and AI failures expose a trusted Report control that posts only the sanitized-feedback payload"
+
+
+def dictionary_loading_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='one'>Window opened just now.</p><p id='two'>Automatic model fallback.</p><p id='three'>Bridge request timed out.</p></body></html>"
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:window.engine,autoAI:true,surfaces:{browser:true}}}),{status:200,headers:{'content-type':'application/json'}});
+      if (route === '/vocab') return new Response(JSON.stringify({saved:false}),{status:200,headers:{'content-type':'application/json'}});
+      if (route === '/feedback') { window.feedbackPosts.push(JSON.parse(opts.body)); return new Response('{}',{status:200,headers:{'content-type':'application/json'}}); }
+      if (route === '/lookup') {
+        window.lookups++;
+        if (window.lookupTimeout) { const e = new Error('signal timed out'); e.name = 'TimeoutError'; throw e; }
+        await new Promise(resolve => setTimeout(resolve, 1800));
+        return new Response(JSON.stringify({found:false,unavailable:true,loading:true}),{status:200,headers:{'content-type':'application/json'}});
+      }
+      if (route === '/ai') { window.aiCalls++; return new Response(JSON.stringify({translation:'AI RESULT',source:'model'}),{status:200,headers:{'content-type':'application/json'}}); }
+      return new Response('{}',{status:200,headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""window.engine='offline'; window.lookups=0; window.aiCalls=0; window.feedbackPosts=[]; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/dictionary-loading")
+    page.wait_for_timeout(150)
+    select_text(page, "one", 0, 6)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'The offline dictionary is still loading…'")
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.startsWith('The offline dictionary is still loading. Try again')")
+    assert page.locator(".imt-report:visible").count() == 0, "a loading dictionary is not an extension failure"
+    page.keyboard.press("Escape")
+    page.evaluate("getSelection().removeAllRanges()")
+    page.wait_for_timeout(50)
+    select_text(page, "one", 0, 6)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.wait_for_timeout(100)
+    assert page.evaluate("window.lookups") == 2, "a not-ready answer was cached"
+    page.close()
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='three'>Bridge request timed out.</p></body></html>"
+    ))
+    page.add_init_script(f"""window.engine='ai'; window.lookupTimeout=true; window.lookups=0; window.aiCalls=0; window.feedbackPosts=[]; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/dictionary-timeout")
+    page.wait_for_timeout(150)
+    select_text(page, "three", 0, 6)
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.includes('AI RESULT')")
+    assert page.locator(".imt-report:visible").count() == 0
+    assert page.evaluate("window.lookups") == 1, "a timeout was retried instead of falling back"
+    assert page.evaluate("window.aiCalls") == 1
+    assert page.evaluate("window.feedbackPosts.length") == 0
+    page.close()
+    return "a loading dictionary shows progress, falls back to the chosen engine, is not cached and never reports an error"
+
+
+def paragraph_failure_report_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='a'>First paragraph that fails to translate.</p><p id='b'>Second paragraph that fails as well.</p></body></html>"
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:'ai',surfaces:{browser:true}}}),{headers:{'content-type':'application/json'}});
+      if (route === '/feedback') { window.feedbackPosts.push(JSON.parse(opts.body)); return new Response('{}',{headers:{'content-type':'application/json'}}); }
+      if (route === '/ai') return new Response(JSON.stringify({error:'model unavailable'}),{status:500,headers:{'content-type':'application/json'}});
+      return new Response('{}',{headers:{'content-type':'application/json'}});
+    }"""
+    page.goto(ORIGIN + "/paragraph-report")
+    page.evaluate("window.feedbackPosts=[]")
+    page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});")
+    page.locator(".imt-dot").wait_for(state="attached")
+    page.wait_for_timeout(100)
+    for element in ('a', 'b'):
+        page.locator(f"#{element}").hover()
+        page.keyboard.press("Alt+z")
+        page.wait_for_timeout(200)
+    toasts = page.locator(".imt-toast:visible").filter(has_text="Translation failed")
+    assert toasts.count() == 1, toasts.count()
+    toasts.locator("button").first.click()
+    page.wait_for_function("window.feedbackPosts.length === 1")
+    post = page.evaluate("window.feedbackPosts[0]")
+    assert post["code"] == "paragraph-failed" and post["area"] == "browser", post
+    page.close()
+    return "paragraph failures offer one Report toast per minute that posts the sanitized payload"
 
 
 def browser_bridge_timeout_warning_test(browser, ui):
@@ -639,12 +871,17 @@ def browser_bridge_timeout_warning_test(browser, ui):
       throw new Error('bridge timed out');
     }"""
     page.add_init_script(f"""
+      window.timeOffset=0;
+      const realNow=Date.now; Date.now=()=>realNow()+window.timeOffset;
       const originalInterval = window.setInterval;
       window.setInterval = (callback, delay, ...args) =>
         originalInterval(callback, delay === 10000 ? 30 : delay, ...args);
       ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});
     """)
     page.goto(ORIGIN + "/browser-timeout")
+    page.wait_for_timeout(800)
+    assert page.locator(".imt-toast:visible").count() == 0
+    page.evaluate("window.timeOffset=31000")
     page.locator(".imt-toast").filter(has_text="内嵌浏览器翻译无法连接").wait_for(timeout=4000)
     page.close()
     return "a slow failed status is not starved by periodic refreshes"
@@ -2845,6 +3082,11 @@ def main():
         results["extension_webviews"] = extension_webview_test(browser, handle, ui, status)
         results["integrated_browser"] = integrated_browser_test(browser, ui)
         results["browser_bridge_recovery"] = browser_bridge_recovery_test(browser, ui)
+        results["stale_version_warning"] = stale_version_warning_test(browser, ui)
+        results["lookup_retry_recovery"] = lookup_retry_recovery_test(browser, ui)
+        results["error_report_link"] = error_report_link_test(browser, ui)
+        results["dictionary_loading"] = dictionary_loading_test(browser, ui)
+        results["paragraph_failure_report"] = paragraph_failure_report_test(browser, ui)
         results["browser_bridge_timeout_warning"] = browser_bridge_timeout_warning_test(browser, ui)
         results["browser_relay_replacement"] = browser_relay_replacement_test(browser, ui)
         results["background_page_session"] = background_page_session_test(browser, ui)

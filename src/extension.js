@@ -14,7 +14,7 @@ const ui = require('./ui');
 const BRIDGE_GENERATION = 'renderer-relay-v1';
 const { elevatedMaintenance, readOnlyInstallReason } = require('./elevation');
 const { Vocabulary, mergeVocabulary } = require('./vocabulary');
-const { buildFeedbackDraft, feedbackBrowserUrl, submitFeedbackIssue } = require('./feedback');
+const { AREAS, ERROR_CODES, FEEDBACK_REQUEST_FILE, buildErrorPrefill, buildFeedbackDraft, createProblemNotifier, claimFeedbackRequest, feedbackBrowserUrl, sanitizeErrorDetail, submitFeedbackIssue, writeFeedbackRequest } = require('./feedback');
 const models = require('./models');
 
 const SECTION = 'translateAnywhere';
@@ -70,10 +70,43 @@ async function activate(context) {
     return resolveUiLanguage(setting === 'auto' ? vscode.env.language : setting);
   };
   const L = (en, zh, de = en) => ({ en, zh, de })[uiLanguage()];
+  const runtimeStartedAt = Date.now();
   const stateFolder = context.globalStorageUri.fsPath;
   fs.mkdirSync(stateFolder, { recursive: true });
   const errorText = error => error instanceof Error ? error.message : String(error);
-  const logError = error => output.appendLine(`Error: ${errorText(error)}`);
+  let panel;
+  // No telemetry: unexpected errors stay in memory (sanitized) so the sidebar can offer a one-click report.
+  const recentProblems = [];
+  let nextProblemId = 1;
+  const isEnvironmentalProblem = error => /cancel|abort|quota|rate limit|offline|fetch failed|network|EAI_AGAIN|ENETUNREACH|ECONNREFUSED|ETIMEDOUT/i.test(errorText(error));
+  const problemBadgeEnabled = () => config().get('feedback.problemBadge', true) !== false;
+  const EXPECTED_ERROR = /cancel|abort/i;
+  function recordProblem(code, error, area = '') {
+    const detail = sanitizeErrorDetail(errorText(error));
+    if (!detail || !ERROR_CODES.includes(code) || isEnvironmentalProblem(error)) return;
+    const index = recentProblems.findIndex(problem => problem.code === code && problem.detail === detail);
+    const previous = index >= 0 ? recentProblems.splice(index, 1)[0] : undefined;
+    recentProblems.push({ id: previous?.id || nextProblemId++, code, detail, area, count: (previous?.count || 0) + 1, at: Date.now(), seen: previous?.seen === true });
+    if (recentProblems.length > 5) recentProblems.shift();
+    // Repeats only bump the count: refreshing on every repeat could loop if the refresh itself logs the error.
+    if (!previous) panel?.refresh();
+  }
+  const logError = error => {
+    output.appendLine(`Error: ${errorText(error)}`);
+    if (error?.expected !== true && !EXPECTED_ERROR.test(errorText(error))) recordProblem('extension-error', error);
+  };
+  const logNote = error => output.appendLine(`Error: ${errorText(error)}`);
+  // Bridge requests fail for many environmental reasons (AI quota, no network, no model) that the popup already
+  // shows with its own Report link; only programming errors are recorded as extension problems.
+  const logBridgeError = error => {
+    const programming = /^(TypeError|ReferenceError|RangeError|SyntaxError)$/.test(error?.name || '');
+    const networkFailure = error?.name === 'TypeError' && (error.cause || /fetch failed|network/i.test(error.message));
+    if (programming && !networkFailure) logError(error);
+    else logNote(error);
+  };
+  let lastErrorCode = '';
+  let pendingFeedbackRequest;
+  const reportIssueLabel = () => L('Report Issue\u2026', '\u53CD\u9988\u95EE\u9898\u2026', 'Problem melden\u2026');
   try { await migrateLegacy(stateFolder); } catch (error) { logError(error); }
   const tokenFile = path.join(stateFolder, 'bridge-token');
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
@@ -85,6 +118,9 @@ async function activate(context) {
   // Read before this activation records anything, so a first install is not mistaken for an upgrade. New users get
   // only the welcome; marking both keys now keeps the 1.0 note away from their later sessions too.
   const upgradedFromZero = context.globalState.get('welcomeShown') === true || config().get('integration.enabled', false) === true;
+  if (!upgradedFromZero && !context.globalState.get('sidebarIntroduced')) {
+    await context.globalState.update('sidebarIntroductionPending', true);
+  }
   if (!upgradedFromZero && !context.globalState.get(RELEASE_NOTE_SHOWN)) {
     await context.globalState.update(RELEASE_NOTE_SHOWN, true);
     await context.globalState.update(RELEASE_LINE_DISMISSED, true);
@@ -92,7 +128,7 @@ async function activate(context) {
   // The window's UI is loaded before its extension host starts: patches written after this moment are not running here.
   const uiLoadedBefore = Date.now() - process.uptime() * 1000;
   const runtimeConfig = () => patchConfig({
-    endpoint: `http://127.0.0.1:${PORT}`, token, runtime: ui.toString()
+    endpoint: `http://127.0.0.1:${PORT}`, token, runtime: ui.toString(), version
   });
   const VOCABULARY_SYNC_KEY = 'vocabulary.sync.v1';
   context.globalState.setKeysForSync([VOCABULARY_SYNC_KEY]);
@@ -118,8 +154,11 @@ async function activate(context) {
       vocabularySyncing = false;
     }
   }
-  let panel;
   let server;
+  const notifyProblem = createProblemNotifier((message, options) => {
+    const show = options.level === 'error' ? vscode.window.showErrorMessage : vscode.window.showWarningMessage;
+    return show.call(vscode.window, message, ...(options.items || []));
+  }, { isOwner: () => !!server });
   let sharedBridge = false;
   let patchStatus = 'Not applied';
   let pendingActivationMessage = '';
@@ -303,41 +342,7 @@ async function activate(context) {
     await vscode.commands.executeCommand(`${SettingsPanel.viewType}.focus`);
     panel?.focus('modelId');
   }
-  let chooseNoticeShown = false;
-  async function suggestChoosingModel() {
-    if (chooseNoticeShown) return;
-    chooseNoticeShown = true;
-    const action = L('Choose model', '选择模型', 'Modell auswählen');
-    const choice = await vscode.window.showInformationMessage(L(
-      'Translate Anywhere: choose the AI model for translating phrases and paragraphs. A small, fast model works best.',
-      'Translate Anywhere：请选择用于翻译句子和段落的 AI 模型，推荐小而快的模型。',
-      'Translate Anywhere: Wählen Sie das KI-Modell für die Übersetzung von Sätzen und Absätzen. Ein kleines, schnelles Modell eignet sich am besten.'), action);
-    if (choice === action) await focusModelPicker();
-  }
-  // Without Copilot (or another VS Code model provider) AI mode cannot work at all; instead of failing on every
-  // translation, offer the alternatives once per session: free online services, an API key, or the dictionary only.
-  let engineChoiceShown = false;
-  async function suggestEngineChoice() {
-    if (engineChoiceShown || translationEngine() !== 'ai' || aiProvider() !== 'vscode') return;
-    engineChoiceShown = true;
-    await context.globalState.update('engineChoiceSuggested', true);
-    const useOnline = L('Use free online translation', '使用免费在线翻译', 'Kostenlose Online-Übersetzung');
-    const useApi = L('Configure AI API…', '配置 AI API…', 'KI-API einrichten…');
-    const useOffline = L('Dictionary only', '仅用离线词典', 'Nur Wörterbuch');
-    const choice = await vscode.window.showInformationMessage(L(
-      'Translate Anywhere: no Copilot / VS Code language model is available for translating sentences and pages. Use a free online service (AI Horde, Google or MyMemory, no personal key), configure your own AI API, or keep only the offline dictionary?',
-      'Translate Anywhere：没有可用的 Copilot / VS Code 语言模型，无法用 AI 翻译句子和整页。要改用免费在线翻译（AI Horde、Google 或 MyMemory，无需个人 Key）、配置自己的 AI API，还是只用离线词典？',
-      'Translate Anywhere: Kein Copilot- bzw. VS Code-Sprachmodell für Sätze und Seiten verfügbar. Kostenlosen Online-Dienst nutzen (AI Horde, Google oder MyMemory, ohne persönlichen Schlüssel), eigene KI-API einrichten oder nur das Offline-Wörterbuch verwenden?'),
-    useOnline, useApi, useOffline);
-    if (choice === useOnline) {
-      await config().update('translation.engine', 'online', vscode.ConfigurationTarget.Global);
-      await openSidebar('onlineProvider');
-    } else if (choice === useApi) {
-      await openSidebar('provider');
-    } else if (choice === useOffline) {
-      await config().update('translation.engine', 'offline', vscode.ConfigurationTarget.Global);
-    }
-  }
+  // Model availability is surfaced in the sidebar; startup never adds another prompt.
   // Nothing is chosen for the user: until a model is picked, a translation borrows a light visible model for that
   // request only, says so next to the result, and the user is pointed to the model list.
   const activatedAt = Date.now();
@@ -357,13 +362,7 @@ async function activate(context) {
     // Model providers register one after another, so "no models" is only concluded after a grace period.
     if (Date.now() - activatedAt < 15000) return scheduleDefaultModel(15000 - (Date.now() - activatedAt));
     const visible = await visibleModels();
-    if (!visible.length) {
-      if (!context.globalState.get('engineChoiceSuggested') && vscode.window.state.focused) await suggestEngineChoice();
-      return;
-    }
-    if (context.globalState.get('modelChoiceSuggested') || !vscode.window.state.focused) return;
-    await context.globalState.update('modelChoiceSuggested', true);
-    await suggestChoosingModel();
+    panel?.refresh();
   }
   const NO_MODEL_HINT = () => L('temporary model, choose yours in the Translate Anywhere sidebar',
     '临时模型，请在 Translate Anywhere 侧边栏选择翻译模型',
@@ -375,17 +374,12 @@ async function activate(context) {
       // An explicit choice is honoured even if the model was hidden later.
       const configured = await selectableModel(modelId);
       if (configured) return borrow ? { model: configured, temporary: false } : configured;
-      suggestChoosingModel().catch(logError);
       throw new Error(L(`The translation model "${modelId}" is not available to this extension in this VS Code window. Check that its provider is active here, then choose a model in the Translate Anywhere sidebar.`,
         `当前 VS Code 窗口未向此扩展提供翻译模型「${modelId}」。请检查该模型的提供方是否已在此窗口启用，然后在 Translate Anywhere 侧边栏中选择模型。`,
         `Das Übersetzungsmodell "${modelId}" ist für diese Erweiterung in diesem VS Code-Fenster nicht verfügbar. Prüfen Sie den Anbieter und wählen Sie ein Modell in der Translate Anywhere-Seitenleiste.`));
     }
     const visible = await visibleModels();
-    if (!visible.length) {
-      suggestEngineChoice().catch(logError);
-      throw noModelsError();
-    }
-    suggestChoosingModel().catch(logError);
+    if (!visible.length) throw noModelsError();
     const fallback = borrow && models.pickPreferred(visible);
     if (fallback) return { model: fallback, temporary: true };
     throw new Error(L('No translation model chosen yet. Pick one in the Translate Anywhere sidebar (AI engine → Model).',
@@ -734,7 +728,6 @@ async function activate(context) {
   let dictionaryState = { status: 'idle' };
   // After a failed automatic download, wait before retrying and warn only once per window.
   let downloadRetryAt = 0;
-  let downloadWarned = false;
   const setDictionaryState = state => { dictionaryState = state; panel?.refresh(); };
   function findDictionary() {
     return locateDictionary({
@@ -801,32 +794,47 @@ async function activate(context) {
         return result;
       }
     ).then(result => result, error => {
-      logError(error);
+      logNote(error);
+      recordProblem('dictionary-download-failed', error, 'selection');
       downloadRetryAt = Date.now() + 10 * 60 * 1000;
       setDictionaryState({ status: 'error', error: errorText(error).split('\n')[0] });
-      if (!manual && downloadWarned) throw error;
-      downloadWarned = true;
       const retry = L('Retry', '重试', 'Wiederholen');
       const choose = L('Choose File…', '选择本地文件…', 'Datei auswählen…');
       const offline = L('Offline Package', '离线安装包', 'Offline-Paket');
-      vscode.window.showWarningMessage(
+      const report = reportIssueLabel();
+      notifyProblem('dictionary-download-failed',
         L('Translate Anywhere could not download the offline dictionary (AI translation still works). Retry, pick a local dictionary file, or install the offline VSIX.',
           'Translate Anywhere 无法下载离线词典（AI 翻译仍可用）。可重试、指定本地词典文件，或安装离线版 VSIX。',
           'Translate Anywhere konnte das Offline-Wörterbuch nicht herunterladen (die KI-Übersetzung funktioniert weiterhin). Erneut versuchen, eine lokale Wörterbuchdatei auswählen oder die Offline-VSIX installieren.'),
-        retry, choose, offline).then(choice => {
+        { userInitiated: manual, items: [retry, choose, offline, report] }).then(choice => {
         if (choice === retry) vscode.commands.executeCommand('translateAnywhere.downloadDictionary');
         if (choice === choose) vscode.commands.executeCommand('translateAnywhere.chooseDictionaryFile');
         if (choice === offline) vscode.env.openExternal(vscode.Uri.parse('https://github.com/MusingZone/vscode-translate-anywhere/releases'));
+        if (choice === report) reportIssue({ code: 'dictionary-download-failed', detail: errorText(error) }).catch(logError);
       });
       throw error;
     }).finally(() => { downloadPromise = undefined; });
     return downloadPromise;
   }
+  // A busy extension host right after a window opens (or takes over the bridge) can make the first load slow.
+  // Wait only briefly, then answer "still loading" so the popup falls back instead of hanging on the lookup.
+  const DICTIONARY_WAIT_MS = 2500;
+  function withinDictionaryWait(promise) {
+    let timer;
+    const expired = new Promise(resolve => { timer = setTimeout(resolve, DICTIONARY_WAIT_MS); });
+    return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+  }
   async function lookup(text) {
     if (dictionary) return dictionary.lookup(text);
-    // While the dictionary loads from disk, wait; while it downloads (or is missing), let the UI fall back to AI.
+    // While the dictionary loads from disk, wait briefly; while it downloads (or is missing), let the UI fall back to AI.
     if (!downloadPromise) {
-      try { return (await loadDictionary()).lookup(text); } catch { /* reported via dictionaryState */ }
+      const pending = loadDictionary();
+      pending.catch(() => {});
+      try {
+        const loaded = await withinDictionaryWait(pending);
+        if (loaded) return loaded.lookup(text);
+        return { found: false, word: text.trim(), unavailable: true, loading: true };
+      } catch { /* reported via dictionaryState */ }
     }
     return { found: false, word: text.trim(), unavailable: true };
   }
@@ -863,7 +871,8 @@ async function activate(context) {
         return result;
       }
     ).then(result => result, error => {
-      logError(error);
+      logNote(error);
+      recordProblem('dictionary-download-failed', error, 'selection');
       germanRetryAt = Date.now() + 10 * 60 * 1000;
       setGermanState({ status: 'error', error: errorText(error).split('\n')[0] });
       throw error;
@@ -910,7 +919,11 @@ async function activate(context) {
       const pending = loadGerman();
       pending.catch(() => {});
       if (findGerman()) {
-        try { return (await pending).lookup(text); } catch { /* reported via germanState */ }
+        try {
+          const loaded = await withinDictionaryWait(pending);
+          if (loaded) return loaded.lookup(text);
+          return { found: false, word: text.trim(), unavailable: true, loading: true, language: 'de' };
+        } catch { /* reported via germanState */ }
       }
     }
     return { found: false, word: text.trim(), unavailable: true, language: 'de' };
@@ -1121,23 +1134,27 @@ async function activate(context) {
     throw lastError;
   }
   // The owner answers translations for every window, so a newer extension host must replace an older owner.
-  async function requestHandover(legacyFocus = false) {
+  async function requestHandover({ legacyFocus = false, sameVersionBuild = false } = {}) {
+    const build = sameVersionBuild ? { uiHash: runtimeConfig().uiHash, runtimeStartedAt } : {};
     const response = await fetch(`http://127.0.0.1:${PORT}/handover`, {
       method: 'POST',
       headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ version, ...(legacyFocus ? { focus: true } : {}) }), signal: AbortSignal.timeout(5000)
+      body: JSON.stringify({ version, ...build, ...(legacyFocus ? { focus: true } : {}) }), signal: AbortSignal.timeout(5000)
     });
     if (response.status === 404) return 'unsupported';
     const result = await response.json().catch(() => ({}));
     return response.ok && result.handover === true ? 'accepted' : 'refused';
   }
-  function handOver(requester) {
-    const comparison = compareVersions(requester, version);
-    if (!server || comparison <= 0) return false;
+  function handOver(request) {
+    const requester = typeof request === 'string' ? { version: request } : request;
+    const comparison = compareVersions(requester.version, version);
+    const sameVersionNewerBuild = comparison === 0 && requester.uiHash !== runtimeConfig().uiHash &&
+      requester.runtimeStartedAt > runtimeStartedAt;
+    if (!server || (comparison <= 0 && !sameVersionNewerBuild)) return false;
     const old = server;
     server = undefined;
     sharedBridge = true;
-    output.appendLine(`Handing the local bridge to a window running version ${requester}.`);
+    output.appendLine(`Handing the local bridge to a window running version ${requester.version}.`);
     // Let the reply leave first; running translations finish on their open connections.
     setTimeout(() => { old.close(); old.closeIdleConnections?.(); panel?.refresh(); }, 50);
     return true;
@@ -1147,12 +1164,13 @@ async function activate(context) {
     if (staleOwner === ownerVersion) return;
     staleOwner = ownerVersion;
     panel?.refresh();
-    await vscode.window.showWarningMessage(L(
+    await notifyProblem('stale-bridge', L(
       `Translate Anywhere: another VS Code window is still running the older version ${ownerVersion}, and it currently handles translations for all windows, so new settings such as the translation engine do not take effect yet. Reload every other VS Code window (Developer: Reload Window) or restart VS Code.`,
       `Translate Anywhere：另一个 VS Code 窗口仍在运行旧版本 ${ownerVersion}，目前由它为所有窗口处理翻译，所以翻译引擎等新设置暂时不会生效。请在其他每个 VS Code 窗口执行「Developer: Reload Window」，或直接重启 VS Code。`,
-      `Translate Anywhere: Ein anderes VS Code-Fenster führt noch die ältere Version ${ownerVersion} aus und übernimmt die Übersetzungen für alle Fenster; neue Einstellungen wie die Übersetzungsengine wirken daher noch nicht. Laden Sie alle anderen VS Code-Fenster neu (Developer: Reload Window) oder starten Sie VS Code neu.`));
+      `Translate Anywhere: Ein anderes VS Code-Fenster führt noch die ältere Version ${ownerVersion} aus und übernimmt die Übersetzungen für alle Fenster; neue Einstellungen wie die Übersetzungsengine wirken daher noch nicht. Laden Sie alle anderen VS Code-Fenster neu (Developer: Reload Window) oder starten Sie VS Code neu.`), { allowNonOwner: true });
   }
   let bridgeStarting;
+  let refusedSameBuildOwner = '';
   let reuseLogged = false;
   function startBridge() {
     if (server) return Promise.resolve();
@@ -1164,9 +1182,10 @@ async function activate(context) {
     onRevokeOnline: revokeOnline,
     onHandover: handOver,
     onTip: action => recordTip(action).catch(logError),
+    onFeedback: payload => writeFeedbackRequest(stateFolder, payload),
     isEnabled: () => config().get('integration.enabled', false),
-    getStatus: () => ({ version, bridgeGeneration: BRIDGE_GENERATION, uiHash: runtimeConfig().uiHash, settings: runtimeSettings() }),
-    onError: logError
+    getStatus: () => ({ version, bridgeGeneration: BRIDGE_GENERATION, uiHash: runtimeConfig().uiHash, runtimeStartedAt, settings: runtimeSettings() }),
+    onError: logBridgeError
   });
   const listen = () => createBridge(bridgeOptions());
   async function startBridgeOnce() {
@@ -1188,16 +1207,24 @@ async function activate(context) {
       const comparison = ownerVersion ? compareVersions(version, ownerVersion) : 0;
       const legacyFocusHandover = comparison === 0 && status.focusHandover === true &&
         status.bridgeGeneration !== BRIDGE_GENERATION;
-      if (ownerVersion && (comparison > 0 || legacyFocusHandover)) {
-        let outcome = await requestHandover(legacyFocusHandover).catch(() => 'refused');
+      const ownerBuild = typeof status.uiHash === 'string' ? status.uiHash : '';
+      const buildKey = `${ownerBuild}:${Number.isSafeInteger(status.runtimeStartedAt) ? status.runtimeStartedAt : 'legacy'}`;
+      const ownerHasKnownStart = Number.isSafeInteger(status.runtimeStartedAt);
+      const sameVersionBuild = comparison === 0 && ownerBuild && ownerBuild !== runtimeConfig().uiHash &&
+        refusedSameBuildOwner !== buildKey && (!ownerHasKnownStart || runtimeStartedAt > status.runtimeStartedAt);
+      if (ownerVersion && (comparison > 0 || legacyFocusHandover || sameVersionBuild)) {
+        let outcome = await requestHandover({ legacyFocus: legacyFocusHandover, sameVersionBuild }).catch(() => 'refused');
         if (outcome === 'accepted') {
           for (let attempt = 0; attempt < 10 && !server; attempt++) {
             await new Promise(resolve => setTimeout(resolve, 100));
             try { server = await listen(); } catch (listenError) { if (listenError.code !== 'EADDRINUSE') throw listenError; }
           }
-        } else if (outcome === 'unsupported') {
-          output.appendLine(`The bridge-owning window runs older version ${ownerVersion} without handover support.`);
+        } else if ((outcome === 'unsupported' || outcome === 'refused') && comparison > 0) {
+          output.appendLine(`The bridge-owning window runs older version ${ownerVersion} and refused handover.`);
           warnStaleOwner(ownerVersion).catch(logError);
+        } else if (!server && comparison === 0 && sameVersionBuild) {
+          refusedSameBuildOwner = buildKey;
+          output.appendLine(`The same-version bridge owner refused build handover; continuing quietly as a shared bridge.`);
         }
         if (!server) return;
         output.appendLine(`Took over the local bridge from version ${ownerVersion}.`);
@@ -1209,6 +1236,7 @@ async function activate(context) {
       }
     }
     sharedBridge = false;
+    refusedSameBuildOwner = '';
     if (staleOwner) { staleOwner = ''; panel?.refresh(); }
     loadDictionary().catch(logError);
     const owned = server;
@@ -1243,11 +1271,12 @@ async function activate(context) {
       } catch (elevationError) {
         if (elevationError.manualCommand) {
           const copy = L('Copy Terminal Command', '复制终端命令', 'Terminalbefehl kopieren');
-          const choice = await vscode.window.showErrorMessage(L(
+          const choice = await notifyProblem('command-failed', L(
             `Translate Anywhere: ${elevationError.message}. Run the copied command in a terminal (it asks for your sudo password), then reload the window.`,
             `Translate Anywhere：${elevationError.message}。请在终端中运行已复制的命令（会要求输入 sudo 密码），然后重载窗口。`,
             `Translate Anywhere: ${elevationError.message}. Führen Sie den kopierten Befehl in einem Terminal aus (er fragt nach Ihrem sudo-Passwort) und laden Sie dann das Fenster neu.`), copy);
           if (choice === copy) await vscode.env.clipboard.writeText(elevationError.manualCommand);
+          elevationError.notified = true;
         }
         throw elevationError;
       }
@@ -1351,25 +1380,33 @@ async function activate(context) {
   async function offerFullRestart(message) {
     await vscode.window.showInformationMessage(message);
   }
-  let browserUnsupportedWarned = false;
-  async function integrate() {
+  async function integrate({ userInitiated = false } = {}) {
     if (!server && !sharedBridge) await startBridge();
     const result = await maintain('apply');
     // Another window (or an earlier run) may have patched after this window's UI was loaded.
     const loadedStale = !result.changed && patchedAfter(vscode.env.appRoot, stateFolder, uiLoadedBefore);
-    if (result.browserUnsupported && !browserUnsupportedWarned) {
-      browserUnsupportedWarned = true;
+    if (result.browserUnsupported) {
       const message = L('Translate Anywhere: this VS Code version has an unsupported integrated browser layout. Other surfaces remain available.',
         'Translate Anywhere：当前 VS Code 的内嵌浏览器布局暂不受支持，其他界面仍可使用。',
         'Translate Anywhere: Das Layout des integrierten Browsers dieser VS Code-Version wird nicht unterstützt. Andere Oberflächen bleiben verfügbar.');
       output.appendLine(message);
-      vscode.window.showWarningMessage(message).then(undefined, logError);
+      recordProblem('browser-unsupported', message, 'browser');
+      const report = reportIssueLabel();
+      notifyProblem('browser-unsupported', message, { userInitiated, items: [report] }).then(choice => {
+        if (choice === report) return reportIssue({ code: 'browser-unsupported', detail: message });
+        return undefined;
+      }, logError).catch(logError);
     }
     patchStatus = result.changed || loadedStale
       ? 'Webviews ready after reopening; Chat/Settings need a new or reloaded window'
       : 'Installed and up to date';
     output.appendLine(patchStatus);
     panel?.refresh();
+    if (userInitiated && context.globalState.get('sidebarIntroductionPending') === true && !context.globalState.get('sidebarIntroduced')) {
+      await vscode.commands.executeCommand(`${SettingsPanel.viewType}.focus`);
+      await context.globalState.update('sidebarIntroduced', true);
+      await context.globalState.update('sidebarIntroductionPending', false);
+    }
     if (result.changed && result.mainChanged) {
       await offerFullRestart(L('Translate Anywhere removed a legacy BrowserView main-process patch. After saving your work, fully quit and reopen VS Code once to unload that old in-memory code. The new integration does not modify the main process.',
         'Translate Anywhere 已移除旧版内嵌浏览器主进程补丁。保存工作后，请完整退出并重新打开 VS Code 一次，以卸载旧版已驻留内存的代码；新架构不会再修改主进程。',
@@ -1403,7 +1440,7 @@ async function activate(context) {
       await config().update('integration.enabled', true, vscode.ConfigurationTarget.Global);
     }
     // Never reload a user's active Chat automatically. The user picks the recommended reload or a safe alternative.
-    await integrate();
+    await integrate({ userInitiated: true });
   }
   function feedbackDiagnostics() {
     let integrity;
@@ -1438,20 +1475,21 @@ async function activate(context) {
       },
       translation,
       enabledSurfaces: Object.entries(runtimeSettings().surfaces)
-        .filter(([, enabled]) => enabled === true).map(([name]) => name)
+        .filter(([, enabled]) => enabled === true).map(([name]) => name),
+      ...(lastErrorCode ? { lastErrorCode } : {})
     };
   }
   // The exact scope set VS Code's own GitHub sign-in (Copilot) already holds, so only an "Allow" prompt appears.
   const GITHUB_ISSUE_SCOPES = ['read:user', 'repo', 'user:email', 'workflow'];
   async function githubAccounts() {
     try { return await vscode.authentication?.getAccounts?.('github') || []; }
-    catch (error) { logError(error); return []; }
+    catch (error) { logNote(error); return []; }
   }
   async function feedbackInfo() {
     const accounts = await githubAccounts();
     return {
       diagnostics: JSON.stringify(feedbackDiagnostics(), null, 2),
-      account: accounts.length === 1 ? accounts[0].label : accounts.length ? '*' : ''
+      account: accounts.length === 1 ? accounts[0].label : '*'
     };
   }
   // GitHub rejects very long prefilled URLs; then the full text goes to the clipboard and the page opens with a hint.
@@ -1486,17 +1524,40 @@ async function activate(context) {
         ...(accounts.length === 1 ? { account: accounts[0] } : {})
       });
     } catch (error) {
-      logError(error);
+      logNote(error);
       return { ok: false, cancelled: true };
     }
     if (!session) return { ok: false, cancelled: true };
     const issue = await submitFeedbackIssue(draft, session.accessToken, version, fetch);
     return { ok: true, number: issue.number, url: issue.url };
   }
-  async function reportIssue() {
+  async function reportIssue(argument) {
+    let prefill;
+    if (argument && typeof argument === 'object' && ERROR_CODES.includes(argument.code)) {
+      const area = Object.hasOwn(AREAS, argument.area) ? argument.area : undefined;
+      prefill = buildErrorPrefill({ code: argument.code, detail: argument.detail, area, lang: uiLanguage() });
+      lastErrorCode = argument.code;
+    }
     await vscode.commands.executeCommand(`${SettingsPanel.viewType}.focus`);
-    panel?.focus('feedbackText');
+    if (prefill) panel?.prefillFeedback(prefill);
+    else panel?.focus('feedbackText');
   }
+  const checkFeedbackRequest = () => {
+    try {
+      const request = claimFeedbackRequest(stateFolder, { focused: vscode.window.state.focused === true });
+      if (request) {
+        if (panel) reportIssue(request).catch(logError);
+        else pendingFeedbackRequest = request;
+      }
+    } catch (error) { logError(error); }
+  };
+  try {
+    const watcher = fs.watch(stateFolder, (_event, file) => {
+      if (!file || file.toString() === FEEDBACK_REQUEST_FILE) checkFeedbackRequest();
+    });
+    context.subscriptions.push({ dispose: () => watcher.close() });
+  } catch (error) { logError(error); }
+  checkFeedbackRequest();
   async function copyDiagnostics() {
     await vscode.env.clipboard.writeText(JSON.stringify(feedbackDiagnostics(), null, 2));
     await vscode.window.showInformationMessage(L(
@@ -1504,13 +1565,16 @@ async function activate(context) {
       '诊断信息已复制，不含划选文本、Key、令牌、路径或日志。',
       'Diagnosedaten kopiert. Sie enthalten keinen markierten Text, keine Schlüssel, Token, Pfade oder Protokolle.'));
   }
-  const guarded = action => async () => {
-    try { await action(); }
+  const guarded = action => async (...args) => {
+    try { await action(...args); }
     catch (error) {
       patchStatus = errorText(error);
-      logError(error);
+      logNote(error);
+      recordProblem('command-failed', error, 'sidebar');
       panel?.refresh();
-      await vscode.window.showErrorMessage(`Translate Anywhere: ${errorText(error)}`);
+      const report = reportIssueLabel();
+      const choice = error.notified ? undefined : await notifyProblem('command-failed', `Translate Anywhere: ${errorText(error)}`, { userInitiated: true, level: 'error', items: [report] });
+      if (choice === report) await reportIssue({ code: 'command-failed', detail: errorText(error) });
     }
   };
   context.subscriptions.push(
@@ -1668,6 +1732,7 @@ async function activate(context) {
   context.subscriptions.push({ dispose: () => clearInterval(vocabularyTimer) },
     vscode.window.onDidChangeWindowState(state => {
       if (state.focused) {
+        checkFeedbackRequest();
         syncVocabulary();
         if (sharedBridge) startBridge().catch(logError);
         if (pendingActivationMessage) {
@@ -1728,7 +1793,7 @@ async function activate(context) {
           const chosen = await selectableModel(modelId);
           modelAuthorized = !chosen || context.languageModelAccessInformation.canSendRequest(chosen) === true;
         }
-      } catch (error) { logError(error); }
+      } catch (error) { logNote(error); }
     }
     // Enough for the sidebar's expandable list; the full list opens in an editor.
     const recent = vocabulary.list().slice(0, 100).map(entry => ({
@@ -1737,6 +1802,17 @@ async function activate(context) {
     }));
     return {
       version, uiLanguage: uiLanguage(), staleBridge: staleOwner,
+      problemBadgeEnabled: problemBadgeEnabled(),
+      problems: recentProblems.length ? (() => {
+        const unseen = recentProblems.filter(problem => !problem.seen);
+        const latest = recentProblems.at(-1);
+        return {
+          count: problemBadgeEnabled() ? unseen.length : 0,
+          total: recentProblems.length,
+          unseenThrough: unseen.length ? Math.max(...unseen.map(problem => problem.id)) : 0,
+          latest: { code: latest.code, detail: latest.detail, count: latest.count }
+        };
+      })() : null,
       releaseLine: releaseNoteActive && !context.globalState.get(RELEASE_LINE_DISMISSED),
       integration: { enabled: config().get('integration.enabled', false), status: patchStatus },
       targetLanguage: targetLanguage(),
@@ -1832,8 +1908,25 @@ async function activate(context) {
     removeDotIcon: () => context.globalState.update('dotIcon', undefined),
     openExternal: url => vscode.env.openExternal(vscode.Uri.parse(url)),
     feedbackInfo, sendFeedback,
+    reportProblem: () => {
+      const latest = recentProblems.at(-1);
+      return latest ? reportIssue(latest) : undefined;
+    },
+    dismissProblems: () => { recentProblems.length = 0; },
+    markProblemsSeen: through => {
+      const boundary = Number(through) || 0;
+      for (const problem of recentProblems) if (problem.id <= boundary) problem.seen = true;
+    },
+    setProblemBadge: enabled => config().update('feedback.problemBadge', !!enabled, vscode.ConfigurationTarget.Global),
     dismissReleaseLine: () => context.globalState.update(RELEASE_LINE_DISMISSED, true)
   });
+  if (pendingFeedbackRequest) {
+    const pending = pendingFeedbackRequest;
+    pendingFeedbackRequest = undefined;
+    reportIssue(pending).catch(logError);
+  } else {
+    checkFeedbackRequest();
+  }
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(SettingsPanel.viewType, panel),
     vscode.workspace.onDidChangeConfiguration(event => {
@@ -1879,12 +1972,16 @@ async function activate(context) {
       }
     } catch (error) {
       patchStatus = errorText(error);
-      logError(error);
+      logNote(error);
+      recordProblem('integration-failed', error, 'sidebar');
       panel?.refresh();
-      await vscode.window.showErrorMessage(L(
+      const report = reportIssueLabel();
+      const choice = await notifyProblem('integration-failed', L(
         `Translate Anywhere could not integrate automatically: ${errorText(error)}. Nothing was overwritten; run "Translate Anywhere: Enable / Repair Integration" to retry.`,
-        `Translate Anywhere 自动集成失败：${errorText(error)}。未强行覆盖；运行 Enable / Repair 检查权限或兼容性。`,
-        `Translate Anywhere konnte nicht automatisch integriert werden: ${errorText(error)}. Es wurde nichts überschrieben; führen Sie "Translate Anywhere: Enable / Repair Integration" aus, um es erneut zu versuchen.`));
+        `Translate Anywhere \u81ea\u52a8\u96c6\u6210\u5931\u8d25\uff1a${errorText(error)}\u3002\u672a\u5f3a\u884c\u8986\u76d6\uff1b\u8fd0\u884c Enable / Repair \u68c0\u67e5\u6743\u9650\u6216\u517c\u5bb9\u6027\u3002`,
+        `Translate Anywhere konnte nicht automatisch integriert werden: ${errorText(error)}. Es wurde nichts \u00fcberschrieben; f\u00fchren Sie "Translate Anywhere: Enable / Repair Integration" aus, um es erneut zu versuchen.`),
+        { level: 'error', items: [report] });
+      if (choice === report) await reportIssue({ code: 'integration-failed', detail: errorText(error) });
     }
   }
 }
