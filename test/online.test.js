@@ -18,12 +18,12 @@ const hordeReply = text => json({ model: 'Qwen/Qwen4-35B-A3B', choices: [{ finis
   message: { role: 'assistant', content: text } }] });
 const options = { provider: 'google', source: 'auto', target: 'zh-CN', text: 'Hello world.' };
 
-test('online providers and languages match the manifest; existing users retain AI', () => {
+test('online providers and languages match the manifest; new users default online', () => {
   const properties = require('../package.json').contributes.configuration.properties;
   assert.deepEqual(properties['translateAnywhere.online.provider'].enum, Object.keys(ONLINE_PROVIDERS));
   assert.deepEqual(properties['translateAnywhere.targetLanguage'].enum, ONLINE_LANGUAGES);
   assert.deepEqual(properties['translateAnywhere.online.sourceLanguage'].enum, ['auto', ...ONLINE_LANGUAGES]);
-  assert.equal(properties['translateAnywhere.translation.engine'].default, 'ai');
+  assert.equal(properties['translateAnywhere.translation.engine'].default, 'online');
 });
 
 test('UTF-8 segmentation is lossless, within 500 bytes, and never joins paragraphs', () => {

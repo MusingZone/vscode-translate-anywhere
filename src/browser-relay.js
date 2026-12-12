@@ -5,7 +5,7 @@ function installBrowserRelay(root, config, pageRuntime) {
   'use strict';
   if (root.__imtBrowserRelayInstalled) return;
   root.__imtBrowserRelayInstalled = true;
-  const allowed = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback']);
+  const allowed = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/panel']);
   const instances = new Map();
   const opening = new Map();
   let services;
@@ -13,6 +13,8 @@ function installBrowserRelay(root, config, pageRuntime) {
   let syncRunning = false;
   let sequence = 0;
   let disposed = false;
+  const endpoints = [...new Set([...(config.endpoints || []), config.endpoint].filter(Boolean))].map(value => value.replace(/\/$/, ''));
+  let activeEndpoint = config.endpoint || endpoints[0];
 
   const errorText = error => error instanceof Error ? error.message : String(error);
   const report = (where, error) => root.console.error(`[Translate Anywhere] Browser relay ${where}:`, errorText(error));
@@ -81,6 +83,23 @@ function installBrowserRelay(root, config, pageRuntime) {
     return contexts?.has(message.executionContextId);
   }
 
+  const hex = bytes => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, '0')).join('');
+  async function verified(endpoint) {
+    const nonce = hex(root.crypto.getRandomValues(new Uint8Array(16)));
+    const response = await root.fetch(`${endpoint}/status?nonce=${nonce}`, { method: 'GET', headers: { Origin: 'vscode-file://vscode-app' }, signal: AbortSignal.timeout(2000) });
+    const data = await response.json();
+    const key = await root.crypto.subtle.importKey('raw', new root.TextEncoder().encode(config.token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const proof = hex(await root.crypto.subtle.sign('HMAC', key, new root.TextEncoder().encode(`${nonce}${new URL(endpoint).port}${data.epoch}`)));
+    if (!response.ok || proof !== String(data.proof || '').toLowerCase()) throw new Error('Bridge proof rejected');
+    return { endpoint, epoch: data.epoch };
+  }
+  async function failover() {
+    const found = await Promise.all(endpoints.map(async endpoint => { try { return await verified(endpoint); } catch { return undefined; } }));
+    const best = found.filter(Boolean).sort((a, b) => b.epoch - a.epoch)[0];
+    if (!best) throw new Error('No verified bridge available');
+    activeEndpoint = best.endpoint;
+    return activeEndpoint;
+  }
   async function bridgeRequest(state, message) {
     let request;
     try {
@@ -97,8 +116,7 @@ function installBrowserRelay(root, config, pageRuntime) {
         throw new Error('Browser bridge request exceeds 8192 bytes');
       }
       const url = new URL(message.url);
-      const endpoint = new URL(config.endpoint);
-      if (url.origin !== endpoint.origin || url.hostname !== '127.0.0.1' || !allowed.has(url.pathname)) {
+      if (url.hostname !== '127.0.0.1' || !allowed.has(url.pathname) || !endpoints.some(item => new URL(item).origin === url.origin)) {
         throw new Error('Browser bridge route rejected');
       }
       const key = `${message.executionContextId}:${message.pageSession}:${message.id}`;
@@ -107,12 +125,20 @@ function installBrowserRelay(root, config, pageRuntime) {
         controller: new root.AbortController(), closed: false
       };
       state.requests.set(key, request);
-      const response = await root.fetch(endpoint.origin + url.pathname, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-        body: message.body,
-        signal: request.controller.signal
-      });
+      let response;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await root.fetch(activeEndpoint + url.pathname, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
+            body: message.body, signal: request.controller.signal
+          });
+          if (response.status !== 503 || attempt) break;
+          await failover();
+        } catch (error) {
+          if (attempt) throw error;
+          await failover();
+        }
+      }
       if (url.pathname !== '/ai') {
         const bytes = new Uint8Array(await response.arrayBuffer());
         await reply(state, request, {
@@ -149,7 +175,7 @@ function installBrowserRelay(root, config, pageRuntime) {
 
   function pageSource(state) {
     const pageConfig = {
-      endpoint: config.endpoint, uiHash: config.uiHash, browser: true, browserOwner: state.owner
+      endpoint: activeEndpoint, endpoints, uiHash: config.uiHash, browser: true, browserOwner: state.owner
     };
     return `(() => {
       'use strict';
@@ -465,6 +491,7 @@ function installBrowserRelay(root, config, pageRuntime) {
   root.__imtInstallBrowserRelay = start;
   root.__imtDisposeBrowserRelay = () => {
     disposed = true;
+    delete root.__imtBrowserRelayInstalled;
     root.__imtBrowserRelayListener?.dispose?.();
     if (syncTimer) root.clearTimeout(syncTimer);
     if (root.__imtBrowserRelayHealth) root.clearInterval(root.__imtBrowserRelayHealth);

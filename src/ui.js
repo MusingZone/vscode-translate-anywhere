@@ -1,5 +1,5 @@
 /* This function is serialized into the workbench and webview preload. */
-function immersiveUI(config, transport) {
+function immersiveUI(config, transport, host) {
   'use strict';
   if (window.__immersiveTranslateInstalled) return;
   window.__immersiveTranslateInstalled = true;
@@ -8,6 +8,16 @@ function immersiveUI(config, transport) {
   let disabled = !!config.browser;
   let retired = false;
   const activeControllers = new Set();
+  const trackedObservers = new Set();
+  const runtimeListeners = [];
+  const listen = (target, type, listener, options) => {
+    if (!target?.addEventListener) return;
+    target.addEventListener(type, listener, options);
+    runtimeListeners.push(() => target.removeEventListener(type, listener, options));
+  };
+  const trackObserver = observer => { trackedObservers.add(observer); return observer; };
+  const every = (fn, ms) => host?.setInterval ? host.setInterval(fn, ms) : setInterval(fn, ms);
+  const later = (fn, ms) => host?.setTimeout ? host.setTimeout(fn, ms) : setTimeout(fn, ms);
   const runtimeIsActive = () => !retired && (!config.browserOwner ||
     document.documentElement?.dataset.imtRelayOwner === config.browserOwner);
   const trackController = controller => {
@@ -19,22 +29,31 @@ function immersiveUI(config, transport) {
     if (retired) return;
     retired = true;
     disabled = true;
-    for (const controller of [...activeControllers]) controller.abort(new Error('Translate Anywhere browser relay was replaced'));
+    for (const controller of [...activeControllers]) controller.abort(new Error('Translate Anywhere runtime was replaced'));
     activeControllers.clear();
+    for (const remove of runtimeListeners.splice(0).reverse()) try { remove(); } catch {}
+    for (const observer of trackedObservers) { try { observer.disconnect(); } catch {} }
+    trackedObservers.clear();
+    for (const root of [document, ...[...document.querySelectorAll('iframe')].map(frame => { try { return frame.contentDocument; } catch { return undefined; } })].filter(Boolean)) {
+      for (const node of root.querySelectorAll('.imt-dot,.imt-panel,.imt-toast,.imt-style,.imt-trans')) node.remove();
+      for (const node of root.querySelectorAll('.imt-only')) node.classList.remove('imt-only');
+      root.documentElement?.classList?.forEach?.(name => { if (name.startsWith('imt-surface-')) root.documentElement.classList.remove(name); });
+    }
+    if (window.__immersiveTranslateInstalled) delete window.__immersiveTranslateInstalled;
   };
   if (config.browserOwner) {
     let ownerObserver;
     const watchOwner = () => {
       if (!document.documentElement) {
-        document.addEventListener('DOMContentLoaded', watchOwner, { once: true });
+        listen(document, 'DOMContentLoaded', watchOwner, { once: true });
         return;
       }
-      ownerObserver = new MutationObserver(() => {
+      ownerObserver = trackObserver(new MutationObserver(() => {
         if (!runtimeIsActive()) {
           retireRuntime();
           ownerObserver.disconnect();
         }
-      });
+      }));
       ownerObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-imt-relay-owner'] });
     };
     watchOwner();
@@ -45,7 +64,7 @@ function immersiveUI(config, transport) {
   const CONTROLS = 'button,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="treeitem"]';
   // User settings arrive from the extension through /status (polled), so changes apply without a reload.
   const DEFAULTS = {
-    targetLanguage: 'zh-CN', uiLanguage: 'en', fullPageMode: 'translationOnly', autoAI: true, translationEngine: 'ai',
+    targetLanguage: 'zh-CN', uiLanguage: 'en', fullPageMode: 'translationOnly', autoAI: true, translationEngine: 'online',
     surfaces: {}, shortcuts: { paragraph: 'Alt+Z', fullPage: 'Alt+W' }, tip: false
   };
   let settings = config.browser ? { ...DEFAULTS, uiLanguage: navigator.language || 'en' } : DEFAULTS;
@@ -68,6 +87,32 @@ function immersiveUI(config, transport) {
     return show();
   };
   const bridgeFetch = transport || fetch;
+  const endpoints = [...new Set([...(config.endpoints || []), config.endpoint].filter(Boolean))].map(value => value.replace(/\/$/, ''));
+  let activeEndpoint = config.endpoint || endpoints[0];
+  const hexBytes = bytes => [...new Uint8Array(bytes)].map(value => value.toString(16).padStart(2, '0')).join('');
+  async function verifyEndpoint(endpoint) {
+    if (!config.token || config.browser) return { endpoint, epoch: 0 };
+    const nonce = hexBytes(crypto.getRandomValues(new Uint8Array(16)));
+    const response = await bridgeFetch(`${endpoint}/status?nonce=${nonce}`, {
+      method: 'GET', headers: { Origin: 'vscode-file://vscode-app' }, signal: AbortSignal.timeout(2000)
+    });
+    const data = await response.json();
+    if (!response.ok || !data.proof || !Number.isSafeInteger(data.epoch)) throw new Error('Unverified bridge');
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(config.token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const proof = hexBytes(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${nonce}${new URL(endpoint).port}${data.epoch}`)));
+    if (proof !== String(data.proof).toLowerCase()) throw new Error('Bridge proof rejected');
+    return { endpoint, epoch: data.epoch };
+  }
+  async function failover() {
+    const found = await Promise.all(endpoints.map(async endpoint => {
+      try { return await verifyEndpoint(endpoint); } catch { return undefined; }
+    }));
+    const winner = found.filter(Boolean).sort((a, b) => b.epoch - a.epoch)[0];
+    if (!winner) throw new Error('No verified Translate Anywhere bridge is available');
+    activeEndpoint = winner.endpoint;
+    return activeEndpoint;
+  }
+
   const STRINGS = {
     en: {
       dotTitle: 'Hover to translate', panelLabel: 'Translation', starAdd: 'Add to vocabulary',
@@ -93,7 +138,8 @@ function immersiveUI(config, transport) {
       tipJoin: '; ', tipEnd: '.', tipTry: 'Translate this paragraph', tipDismiss: 'Got it',
       stale: 'Translate Anywhere was updated. Run "Developer: Reload Window" to load the new version.',
       browserUnavailable: 'Browser translation cannot connect. Reload this browser page; if it still fails, reload the VS Code window and run "Translate Anywhere: Show Status".',
-      report: 'Report Issue\u2026', reportHint: 'Open the Translate Anywhere sidebar, then Feedback, or run "Translate Anywhere: Report Issue".'
+      report: 'Report Issue\u2026', reportHint: 'Open the Translate Anywhere sidebar, then Feedback, or run "Translate Anywhere: Report Issue".',
+      consentTitle: 'Allow online translation?', consentGoogle: 'Translate with Google Translate? The selected text is sent to Google. You can change engine or revoke at any time.', consentAllow: 'Allow & translate', consentOther: 'Other engines...', consentMyMemory: 'Translate with MyMemory? The selected text is sent to MyMemory and may be retained; you can revoke at any time.', consentHorde: 'Translate with AI Horde? The selected text goes to a volunteer worker and is unsuitable for confidential text or code.'
     },
     zh: {
       dotTitle: '悬停查看翻译', panelLabel: '划词翻译', starAdd: '加入生词本', starRemove: '已收藏，点击移出生词本',
@@ -118,7 +164,8 @@ function immersiveUI(config, transport) {
       tipJoin: '；', tipEnd: '。', tipTry: '翻译此段落', tipDismiss: '知道了',
       stale: 'Translate Anywhere 已更新，请运行“Developer: Reload Window”重载窗口以使用新版本。',
       browserUnavailable: '内嵌浏览器翻译无法连接。请先重载浏览器页面；如果仍然失败，再重载 VS Code 窗口并运行“Translate Anywhere: Show Status”。',
-      report: '\u53cd\u9988\u95ee\u9898\u2026', reportHint: '\u8BF7\u6253\u5F00 Translate Anywhere \u4FA7\u8FB9\u680F\u7684\u201C\u53CD\u9988\u201D\uFF0C\u6216\u8FD0\u884C\u201CTranslate Anywhere: Report Issue\u201D\u3002'
+      report: '\u53cd\u9988\u95ee\u9898\u2026', reportHint: '\u8BF7\u6253\u5F00 Translate Anywhere \u4FA7\u8FB9\u680F\u7684\u201C\u53CD\u9988\u201D\uFF0C\u6216\u8FD0\u884C\u201CTranslate Anywhere: Report Issue\u201D\u3002',
+      consentTitle: '\u5141\u8bb8\u5728\u7ebf\u7ffb\u8bd1\uff1f', consentGoogle: '\u4f7f\u7528 Google \u7ffb\u8bd1\uff1f\u6240\u9009\u6587\u672c\u4f1a\u53d1\u9001\u7ed9 Google\u3002\u4f60\u53ef\u968f\u65f6\u66f4\u6362\u5f15\u64ce\u6216\u64a4\u9500\u6388\u6743\u3002', consentAllow: '\u5141\u8bb8\u5e76\u7ffb\u8bd1', consentOther: '\u5176\u4ed6\u5f15\u64ce...', consentMyMemory: '\u4f7f\u7528 MyMemory \u7ffb\u8bd1\uff1f\u6240\u9009\u6587\u672c\u4f1a\u53d1\u9001\u7ed9 MyMemory \u5e76\u53ef\u80fd\u88ab\u4fdd\u7559\uff1b\u53ef\u968f\u65f6\u64a4\u9500\u3002', consentHorde: '\u4f7f\u7528 AI Horde \u7ffb\u8bd1\uff1f\u6587\u672c\u4f1a\u53d1\u9001\u7ed9\u5fd7\u613f\u8005 Worker\uff0c\u4e0d\u8981\u53d1\u9001\u673a\u5bc6\u5185\u5bb9\u6216\u4ee3\u7801\u3002'
     },
     de: {
       dotTitle: 'Zum Übersetzen darauf zeigen', panelLabel: 'Übersetzung', starAdd: 'Zur Vokabelliste hinzufügen',
@@ -144,7 +191,8 @@ function immersiveUI(config, transport) {
       tipJoin: '; ', tipEnd: '.', tipTry: 'Diesen Absatz übersetzen', tipDismiss: 'Verstanden',
       stale: 'Translate Anywhere wurde aktualisiert. Führen Sie "Developer: Reload Window" aus, um die neue Version zu laden.',
       browserUnavailable: 'Die Browserübersetzung kann keine Verbindung herstellen. Laden Sie zuerst diese Browserseite neu. Falls das Problem bleibt, laden Sie das VS Code-Fenster neu und führen Sie "Translate Anywhere: Show Status" aus.',
-            report: 'Problem melden\u2026', reportHint: '\u00D6ffnen Sie die Translate-Anywhere-Seitenleiste, dann Feedback, oder f\u00FChren Sie "Translate Anywhere: Report Issue" aus.'
+            report: 'Problem melden\u2026', reportHint: '\u00D6ffnen Sie die Translate-Anywhere-Seitenleiste, dann Feedback, oder f\u00FChren Sie "Translate Anywhere: Report Issue" aus.',
+      consentTitle: 'Online-\u00dcbersetzung erlauben?', consentGoogle: 'Mit Google Translate \u00fcbersetzen? Der markierte Text wird an Google gesendet. Sie k\u00f6nnen die Engine jederzeit wechseln oder die Zustimmung widerrufen.', consentAllow: 'Erlauben & \u00fcbersetzen', consentOther: 'Andere Engines...', consentMyMemory: 'Mit MyMemory \u00fcbersetzen? Der Text geht an MyMemory und kann gespeichert werden; die Zustimmung ist jederzeit widerrufbar.', consentHorde: 'Mit AI Horde \u00fcbersetzen? Der Text geht an einen freiwilligen Worker; nicht f\u00fcr vertrauliche Inhalte oder Code geeignet.'
     },
   };
   const uiStrings = () => {
@@ -238,7 +286,7 @@ function immersiveUI(config, transport) {
   const transientRetryBudget = 3000;
   const retryWait = (ms, signal) => new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason || new DOMException('Aborted', 'AbortError'));
-    const timer = setTimeout(done, ms);
+    const timer = later(done, ms);
     function done() {
       signal?.removeEventListener('abort', aborted);
       resolve();
@@ -273,6 +321,10 @@ function immersiveUI(config, transport) {
         await retryWait(Math.min(150, transientRetryBudget - (Date.now() - started)), signal);
         continue;
       }
+      if (response.status === 503) {
+        const moved = await response.clone().json().catch(() => ({}));
+        if (moved.moved) return response;
+      }
       if (response.status !== 503 || attempt >= 19 || Date.now() - started >= transientRetryBudget || signal?.aborted) return response;
       await response.body?.cancel();
       await retryWait(Math.min(150, transientRetryBudget - (Date.now() - started)), signal);
@@ -281,29 +333,58 @@ function immersiveUI(config, transport) {
   const isTimeout = error => error?.name === 'TimeoutError' || /\btimed? ?out\b/i.test(String(error?.message));
   async function request(route, payload = {}) {
     if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
-    const response = await fetchWithTransientRetry(requestSignal => {
-      if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
-      return bridgeFetch(config.endpoint + route, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-        body: JSON.stringify(typeof payload === 'string' ? { text: payload } : payload),
-        signal: requestSignal
-      });
-    }, { timeoutMs: 5000 });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-    return data;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response;
+      try {
+        response = await fetchWithTransientRetry(requestSignal => {
+          if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
+          return bridgeFetch(activeEndpoint + route, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
+            body: JSON.stringify(typeof payload === 'string' ? { text: payload } : payload), signal: requestSignal
+          });
+        }, { timeoutMs: 5000 });
+      } catch (error) {
+        if (attempt === 0 && endpoints.length > 1) { await failover(); continue; }
+        throw error;
+      }
+      const data = await response.json();
+      if (response.status === 503 && data.moved) {
+        if (attempt === 0 && endpoints.length > 1) await failover();
+        continue;
+      }
+      if (response.ok) return data;
+      const error = new Error(data.error || `HTTP ${response.status}`);
+      Object.assign(error, data);
+      if (attempt === 0 && endpoints.length > 1 && response.status >= 500) { await failover(); continue; }
+      throw error;
+    }
+    throw new Error('Translate Anywhere bridge request failed');
   }
   async function streamAI(text, signal, onDelta, mode = 'selection') {
-    const response = await fetchWithTransientRetry(requestSignal => bridgeFetch(config.endpoint + '/ai', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-      body: JSON.stringify({ text, mode }),
-      signal: requestSignal
-    }), { signal });
+    let response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetchWithTransientRetry(requestSignal => bridgeFetch(activeEndpoint + '/ai', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
+          body: JSON.stringify({ text, mode }), signal: requestSignal
+        }), { signal });
+      } catch (error) {
+        if (attempt === 0 && endpoints.length > 1) { await failover(); continue; }
+        throw error;
+      }
+      if (response.status === 503) {
+        const moved = await response.clone().json().catch(() => ({}));
+        if (moved.moved) {
+          if (attempt === 0 && endpoints.length > 1) await failover();
+          continue;
+        }
+        if (attempt === 0 && endpoints.length > 1) { await failover(); continue; }
+      }
+      break;
+    }
     if (!(response.headers.get('content-type') || '').includes('ndjson')) {
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      if (!response.ok) { const error = new Error(data.error || `HTTP ${response.status}`); Object.assign(error, data); throw error; }
       return data;
     }
     const reader = response.body.getReader();
@@ -388,6 +469,7 @@ function immersiveUI(config, transport) {
       'html.imt-surface-workbenchUI .plugin-list-widget .plugin-search-header{pointer-events:auto!important}'
     ].join('\n      ') : '';
     const style = doc.createElement('style');
+    style.className = 'imt-style';
     const nonceStyle = doc.querySelector('style[nonce], script[nonce]');
     if (nonceStyle?.nonce) style.nonce = nonceStyle.nonce;
     style.textContent = `
@@ -411,6 +493,7 @@ function immersiveUI(config, transport) {
       .imt-foot:empty{display:none!important}
       .imt-ai{flex:none!important;margin:0 0 0 auto!important;padding:1px 10px!important;border:1px solid var(--vscode-button-border,transparent)!important;border-radius:4px!important;background:var(--vscode-button-secondaryBackground,#3a3d41)!important;color:var(--vscode-button-secondaryForeground,#fff)!important;font:12px/1.7 var(--vscode-font-family,system-ui)!important;cursor:pointer!important}
       .imt-ai:hover{background:var(--vscode-button-secondaryHoverBackground,#45494e)!important}
+      .imt-consent{margin-top:8px!important;padding:8px!important;border-left:3px solid var(--vscode-focusBorder,#007acc)!important;background:rgba(127,127,127,.12)!important}.imt-consent .imt-consent-text{margin:0 0 7px!important}.imt-consent-actions{display:flex!important;gap:8px!important;align-items:center!important;flex-wrap:wrap!important}.imt-consent button{font:inherit!important}.imt-consent a{font:inherit!important;color:var(--vscode-textLink-foreground,#4daafc)!important;cursor:pointer!important}
       .imt-ai:disabled{opacity:.5!important;cursor:default!important}
       .imt-trans{display:block!important;margin:4px 0 2px!important;opacity:.82!important;white-space:pre-wrap!important;font-weight:normal!important}
       .imt-trans.imt-loading{opacity:.45!important;font-style:italic!important}
@@ -536,6 +619,20 @@ function immersiveUI(config, transport) {
     const phonetic = doc.createElement('small');
     const result = doc.createElement('p');
     result.setAttribute('aria-live', 'polite');
+    const consent = doc.createElement('div');
+    consent.className = 'imt-consent';
+    consent.hidden = true;
+    const consentText = doc.createElement('div');
+    consentText.className = 'imt-consent-text';
+    const consentActions = doc.createElement('div');
+    consentActions.className = 'imt-consent-actions';
+    const consentAllow = doc.createElement('button');
+    consentAllow.type = 'button';
+    consentAllow.className = 'imt-consent-allow';
+    const consentOther = doc.createElement('a');
+    consentOther.tabIndex = 0;
+    consentActions.append(consentAllow, consentOther);
+    consent.append(consentText, consentActions);
     const foot = doc.createElement('div');
     foot.className = 'imt-foot';
     const source = doc.createElement('small');
@@ -560,7 +657,7 @@ function immersiveUI(config, transport) {
     tipDismiss.type = 'button';
     tipActions.append(tipTry, tipDismiss);
     tip.append(tipText, tipActions);
-    panel.append(head, phonetic, result, foot, tip);
+    panel.append(head, phonetic, result, consent, foot, tip);
     doc.body.append(dot, panel);
     // Labels follow the current UI language, which can change while the page is open.
     function applyLabels() {
@@ -574,6 +671,9 @@ function immersiveUI(config, transport) {
       ai.hidden = settings.translationEngine === 'offline';
       report.textContent = t('report');
       report.setAttribute('aria-label', t('report'));
+      consentText.textContent = t(settings.onlineProvider === 'mymemory' ? 'consentMyMemory' : settings.onlineProvider === 'aihorde' ? 'consentHorde' : 'consentGoogle');
+      consentAllow.textContent = t('consentAllow');
+      consentOther.textContent = t('consentOther');
       setStar(star.classList.contains('imt-on'));
     }
     function setStar(saved) {
@@ -630,6 +730,7 @@ function immersiveUI(config, transport) {
       revision++;
       selected = '';
       haveTranslation = false;
+      consent.hidden = true;
       clearErrorReport();
       aiController?.abort();
       aiController = undefined;
@@ -730,7 +831,7 @@ function immersiveUI(config, transport) {
       panel.style.top = top + 'px';
     }
     const openPanel = () => { panel.hidden = false; placePanel(); };
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => placePanel()).observe(panel);
+    if (typeof ResizeObserver === 'function') trackObserver(new ResizeObserver(() => placePanel())).observe(panel);
     function select() {
       if (disabled || pointerDownInPanel || dragging) return;
       const selection = win.getSelection();
@@ -789,7 +890,7 @@ function immersiveUI(config, transport) {
       if (aiStartedFor === id) return;
       // Right after a window opens the extension host may still be loading the dictionary; say so instead of
       // leaving "Looking up…" on screen, and never turn a slow lookup into an error.
-      const slowLookup = setTimeout(() => {
+      const slowLookup = later(() => {
         if (revision === id && aiStartedFor !== id && result.textContent === t('looking')) {
           result.textContent = t('dictLoading');
           result.classList.add('imt-result-muted');
@@ -845,13 +946,13 @@ function immersiveUI(config, transport) {
       source.textContent = data.source;
       placePanel();
     }
-    dot.addEventListener('pointerenter', event => { if ((!config.browser || event.isTrusted) && armed) show(); });
+    listen(dot, 'pointerenter', event => { if ((!config.browser || event.isTrusted) && armed) show(); });
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
-      setTimeout(select, 0);
+      later(select, 0);
     };
-    win.addEventListener('pointermove', event => {
+    listen(win, 'pointermove', event => {
       mouseX = event.clientX;
       mouseY = event.clientY;
       if (dragging && !(event.buttons & 1)) endDrag();
@@ -866,8 +967,8 @@ function immersiveUI(config, transport) {
         dot.hidden = true;
       }
     };
-    win.addEventListener('pointerdown', startDrag, { passive: true, capture: true });
-    win.addEventListener('mousedown', startDrag, { passive: true, capture: true });
+    listen(win, 'pointerdown', startDrag, { passive: true, capture: true });
+    listen(win, 'mousedown', startDrag, { passive: true, capture: true });
     // VS Code activates buttons, links and list/tree rows on click, including the click generated at the end of a text drag.
     const CLICKABLE_CONTROLS = 'a,button,label,summary,[role="button"],[role="link"],[role="tab"],[role="menuitem"],' +
       '[role="option"],[role="treeitem"],[role="row"],[role="checkbox"],[role="switch"],' +
@@ -875,7 +976,7 @@ function immersiveUI(config, transport) {
       '.setting-item-bool .setting-item-description,[onclick]';
     const elementAt = node => node?.nodeType === 1 ? node : node?.parentElement || null;
     let textPress;
-    win.addEventListener('pointerdown', event => {
+    listen(win, 'pointerdown', event => {
       const target = elementAt(event.target);
       const region = scope === 'workbench' && event.button === 0 && eligible(target) ? regionOf(target) : null;
       const selection = region && win.getSelection();
@@ -885,7 +986,7 @@ function immersiveUI(config, transport) {
         nonExpandable: target.closest('.chat-question-answer-collapsible:not(.chat-question-answer-expandable)')
       };
     }, true);
-    win.addEventListener('click', event => {
+    listen(win, 'click', event => {
       const press = textPress;
       textPress = null;
       if (!press || !event.detail || !surfaceOn(press.region.key)) return;
@@ -907,44 +1008,44 @@ function immersiveUI(config, transport) {
         event.stopImmediatePropagation();
       }
     }, true);
-    win.addEventListener('mouseup', endDrag, true);
-    win.addEventListener('dragend', endDrag, true);
-    win.addEventListener('pointerup', () => {
+    listen(win, 'mouseup', endDrag, true);
+    listen(win, 'dragend', endDrag, true);
+    listen(win, 'pointerup', () => {
       if (!dragging) return;
       dragging = false;
-      setTimeout(select, 0);
+      later(select, 0);
     }, true);
-    win.addEventListener('blur', () => { dragging = false; });
-    if (!config.browser) dot.addEventListener('focus', show);
-    dot.addEventListener('click', event => { if (!config.browser || event.isTrusted) show(); });
-    dot.addEventListener('pointerdown', event => event.preventDefault());
-    panel.addEventListener('pointerdown', event => {
+    listen(win, 'blur', () => { dragging = false; });
+    if (!config.browser) listen(dot, 'focus', show);
+    listen(dot, 'click', event => { if (!config.browser || event.isTrusted) show(); });
+    listen(dot, 'pointerdown', event => event.preventDefault());
+    listen(panel, 'pointerdown', event => {
       pointerDownInPanel = true;
       // Buttons must not take focus: in Chat that collapses the text selection behind the panel.
       if (event.target.closest?.('button')) event.preventDefault();
     });
-    panel.addEventListener('mousedown', event => { if (event.target.closest?.('button')) event.preventDefault(); });
-    doc.addEventListener('pointerup', () => {
+    listen(panel, 'mousedown', event => { if (event.target.closest?.('button')) event.preventDefault(); });
+    listen(doc, 'pointerup', () => {
       const wasPanel = pointerDownInPanel;
       pointerDownInPanel = false;
-      if (!wasPanel) setTimeout(select, 0);
+      if (!wasPanel) later(select, 0);
     });
-    doc.addEventListener('selectionchange', () => setTimeout(select, 20));
-    doc.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); });
-    doc.addEventListener('pointerdown', event => {
+    listen(doc, 'selectionchange', () => later(select, 20));
+    listen(doc, 'keydown', event => { if (event.key === 'Escape') hide(); });
+    listen(doc, 'pointerdown', event => {
       if (!panel.contains(event.target) && event.target !== dot) hide();
     });
     // Popups live per page (Chat/workbench vs. each webview iframe), so a click in another page is never seen
     // here. Every press is reported to the bridge; while this page is blurred with a popup open, it checks
     // whether the focus left because of a press elsewhere (alt-tab to another app keeps the popup open).
-    win.addEventListener('pointerdown', () => {
+    listen(win, 'pointerdown', () => {
       if (!disabled) request('/pointer', { action: 'down', source: pageId }).catch(() => {});
     }, { passive: true, capture: true });
     // Not document.hasFocus(): it stays true for the workbench while a child webview iframe has focus.
     let watchTimer = 0;
     let blurred = false;
     const stopWatch = () => { blurred = false; clearTimeout(watchTimer); watchTimer = 0; };
-    win.addEventListener('blur', () => {
+    listen(win, 'blur', () => {
       blurred = true;
       if (panel.hidden || watchTimer) return;
       const blurAt = Date.now() - 400;
@@ -955,22 +1056,42 @@ function immersiveUI(config, transport) {
           const last = await request('/pointer', { action: 'get' });
           if (last.time >= blurAt && last.source !== pageId) return hide();
         } catch { /* bridge unavailable: keep the popup */ }
-        if (!panel.hidden && blurred) watchTimer = setTimeout(poll, 250);
+        if (!panel.hidden && blurred) watchTimer = later(poll, 250);
       };
-      watchTimer = setTimeout(poll, 60);
+      watchTimer = later(poll, 60);
     });
-    win.addEventListener('focus', stopWatch);
-    win.addEventListener('scroll', event => {
+    listen(win, 'focus', stopWatch);
+    listen(win, 'scroll', event => {
       // An open panel stays until Esc / × / an outside click; Chat auto-scrolls while answers stream.
       if (panel.hidden && !panel.contains(event.target)) hide();
     }, true);
-    win.addEventListener('resize', hide);
-    close.addEventListener('click', hide);
-    report.addEventListener('click', event => {
+    listen(win, 'resize', hide);
+    listen(close, 'click', hide);
+    listen(report, 'click', event => {
       if (config.browser && !event.isTrusted) return;
       if (currentErrorReport) sendErrorReport(currentErrorReport);
     });
-    ai.addEventListener('click', event => { if (!config.browser || event.isTrusted) runAI(); });
+    listen(ai, 'click', event => { if (!config.browser || event.isTrusted) runAI(); });
+    const authorizeAndRetry = async retry => {
+      consentAllow.disabled = true;
+      try {
+        await request('/online/authorize', { provider: settings.onlineProvider || 'google' });
+        settings.onlineAuthorized = true;
+        consent.hidden = true;
+        await retry();
+      } finally { consentAllow.disabled = false; }
+    };
+    const showConsent = (error, retry) => {
+      consent.hidden = false;
+      consentText.textContent = t(settings.onlineProvider === 'mymemory' ? 'consentMyMemory' : settings.onlineProvider === 'aihorde' ? 'consentHorde' : 'consentGoogle');
+      consentAllow.onclick = () => authorizeAndRetry(retry);
+      consentOther.onclick = () => request('/panel', { action: 'open' }).catch(() => {});
+      consentOther.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); consentOther.onclick(); } };
+      result.textContent = '';
+      source.textContent = '';
+      report.hidden = true;
+      placePanel();
+    };
     async function runAI() {
       const id = revision;
       const text = selected;
@@ -983,7 +1104,7 @@ function immersiveUI(config, transport) {
       result.textContent = engineText('Running');
       source.textContent = '';
       const controller = aiController = trackController(new AbortController());
-      const timer = setTimeout(() => controller.abort(new Error(engineText('Timeout'))), 35000);
+      const timer = later(() => controller.abort(new Error(engineText('Timeout'))), 35000);
       let streamed = '';
       try {
         const data = await streamAI(text, controller.signal, delta => {
@@ -999,9 +1120,12 @@ function immersiveUI(config, transport) {
         placePanel();
       } catch (error) {
         if (revision === id) {
-          const online = settings.translationEngine === 'online';
-          result.textContent = t(online ? 'onlineFailed' : 'aiFailed', error.message);
-          showErrorReport(online ? 'online-failed' : 'ai-failed', error.message);
+          if (error.code === 'CONSENT_REQUIRED') showConsent(error, () => runAI());
+          else {
+            const online = settings.translationEngine === 'online';
+            result.textContent = t(online ? 'onlineFailed' : 'aiFailed', error.message);
+            showErrorReport(online ? 'online-failed' : 'ai-failed', error.message);
+          }
         }
       } finally {
         clearTimeout(timer);
@@ -1014,7 +1138,7 @@ function immersiveUI(config, transport) {
       }
     }
 
-    star.addEventListener('click', async event => {
+    listen(star, 'click', async event => {
       if (config.browser && !event.isTrusted) return;
       const text = selected;
       if (!text) return;
@@ -1065,14 +1189,14 @@ function immersiveUI(config, transport) {
       placePanel();
       request('/tip', { action: 'shown' }).catch(() => {});
     }
-    tipTry.addEventListener('click', event => {
+    listen(tipTry, 'click', event => {
       if (config.browser && !event.isTrusted) return;
       const block = blockAt(selectedStart);
       hide();
       if (block && translatable(block)) enqueue(block, true);
       request('/tip', { action: 'tried' }).catch(() => {});
     });
-    tipDismiss.addEventListener('click', () => {
+    listen(tipDismiss, 'click', () => {
       tip.hidden = true;
       placePanel();
       request('/tip', { action: 'dismissed' }).catch(() => {});
@@ -1151,12 +1275,12 @@ function immersiveUI(config, transport) {
         const button = doc.createElement('button');
         button.type = 'button';
         button.textContent = action.label;
-        button.addEventListener('click', event => action.run(event));
+        listen(button, 'click', event => action.run(event));
         node.append(button);
       }
       node.hidden = false;
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { node.hidden = true; }, duration);
+      toastTimer = later(() => { node.hidden = true; }, duration);
       return () => {
         if (current !== toastSequence) return;
         clearTimeout(toastTimer);
@@ -1295,7 +1419,7 @@ function immersiveUI(config, transport) {
       if (original.matches(INTERACTIVE)) {
         if (!mirrors.has(original)) mirrors.set(original, new Set());
         mirrors.get(original).add(copy);
-        mirrorObserver ??= new MutationObserver(records => {
+        mirrorObserver ??= trackObserver(new MutationObserver(records => {
           for (const { target, attributeName } of records) {
             for (const clone of mirrors.get(target) || []) {
               if (!clone.isConnected) { mirrors.get(target).delete(clone); continue; }
@@ -1303,7 +1427,7 @@ function immersiveUI(config, transport) {
               if (value === null) clone.removeAttribute(attributeName); else clone.setAttribute(attributeName, value);
             }
           }
-        });
+        }));
         mirrorObserver.observe(original, { attributes: true, attributeFilter: MIRRORED });
       }
       return copy;
@@ -1476,7 +1600,7 @@ function immersiveUI(config, transport) {
       span.className = 'imt-trans imt-loading';
       span.lang = settings.targetLanguage || 'zh-CN';
       span.textContent = t('translating');
-      span.addEventListener('click', event => forwardClick(event, span));
+      listen(span, 'click', event => forwardClick(event, span));
       block.insertBefore(span, s.inline[s.inline.length - 1]?.nextSibling || null);
       block.dataset.imtSrc = s.plain;
       if (owner) owner.blocks.add(block);
@@ -1508,6 +1632,32 @@ function immersiveUI(config, transport) {
         runJob(job).finally(() => { running--; pump(); });
       }
     }
+    function inlineConsent(job, span) {
+      const provider = settings.onlineProvider || 'google';
+      const box = document.createElement('div');
+      box.className = 'imt-consent';
+      const message = document.createElement('p');
+      message.textContent = t(provider === 'mymemory' ? 'consentMyMemory' : provider === 'aihorde' ? 'consentHorde' : 'consentGoogle');
+      const allow = document.createElement('button');
+      allow.type = 'button';
+      allow.className = 'imt-consent-allow';
+      allow.textContent = t('consentAllow');
+      const other = document.createElement('a');
+      other.textContent = t('consentOther');
+      other.tabIndex = 0;
+      other.onclick = () => request('/panel', { action: 'open' }).catch(() => {});
+      allow.onclick = async () => {
+        allow.disabled = true;
+        try {
+          await request('/online/authorize', { provider });
+          settings.onlineAuthorized = true;
+          removeTranslation(job.block);
+          enqueue(job.block, true, job.only, job.owner);
+        } finally { allow.disabled = false; }
+      };
+      box.append(message, allow, other);
+      span.replaceChildren(box);
+    }
     async function runJob(job) {
       const { block, span, text, rich, controller, only } = job;
       let done = '';
@@ -1536,7 +1686,7 @@ function immersiveUI(config, transport) {
             } catch (error) {
               // The extension caps concurrent model calls; back off briefly instead of failing the paragraph.
               if (controller.signal.aborted || attempt >= 3 || !/concurren|上限|gleichzeitig/i.test(error.message)) throw error;
-              await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
+              await new Promise(resolve => later(resolve, 800 * (attempt + 1)));
             }
           }
           if (!isJobValid(job)) { cancelStale(); return; }
@@ -1553,8 +1703,11 @@ function immersiveUI(config, transport) {
         if (!isJobValid(job)) { cancelStale(); return; }
         span.classList.remove('imt-loading');
         showOriginal(block);
-        span.textContent = t('paraFailed', error.message);
-        offerParagraphReport(error, fullFor(block));
+        if (error.code === 'CONSENT_REQUIRED') inlineConsent(job, span);
+        else {
+          span.textContent = t('paraFailed', error.message);
+          offerParagraphReport(error, fullFor(block));
+        }
       } finally {
         activeControllers.delete(controller);
         if (jobs.get(block)?.controller === controller) jobs.delete(block);
@@ -1573,7 +1726,7 @@ function immersiveUI(config, transport) {
       if (entry.key !== 'chat') return enqueue(block, false, entry.only, entry);
       clearTimeout(settling.get(block));
       const snapshot = ownText(block);
-      const timer = setTimeout(() => {
+      const timer = later(() => {
         if (settling.get(block) !== timer) return;
         settling.delete(block);
         const current = paneEntryFor(block);
@@ -1643,17 +1796,17 @@ function immersiveUI(config, transport) {
         const only = settings.fullPageMode !== 'bilingual';
         fullPanes.set(paneRoot, { root: paneRoot, key: surface, only, blocks: new Set() });
         if (!visibility) {
-          visibility = new IntersectionObserver(entries => {
+          visibility = trackObserver(new IntersectionObserver(entries => {
             for (const entry of entries) {
               if (!entry.isIntersecting) continue;
               visibility.unobserve(entry.target);
               if (fullFor(entry.target)) settle(entry.target);
               else if (!entry.target.isConnected && !jobs.has(entry.target) && !translated(entry.target)) delete entry.target.dataset.imtSeen;
             }
-          }, { rootMargin: '400px 0px' });
-          mutations = new MutationObserver(() => {
-            if (!rescanTimer) rescanTimer = setTimeout(observeAll, 500);
-          });
+          }, { rootMargin: '400px 0px' }));
+          mutations = trackObserver(new MutationObserver(() => {
+            if (!rescanTimer) rescanTimer = later(observeAll, 500);
+          }));
           mutations.observe(doc.body, { childList: true, subtree: true, characterData: true });
         }
         observeAll();
@@ -1708,8 +1861,8 @@ function immersiveUI(config, transport) {
     });
     // Registered on the window in the capture phase so they run before VS Code's own workbench handlers.
     const track = event => { pointerX = event.clientX; pointerY = event.clientY; };
-    win.addEventListener('pointermove', track, { passive: true, capture: true });
-    win.addEventListener('pointerdown', track, { passive: true, capture: true });
+    listen(win, 'pointermove', track, { passive: true, capture: true });
+    listen(win, 'pointerdown', track, { passive: true, capture: true });
     // Floating / window-level command UI always retains the last real content pane rather than targeting itself.
     const EXTERNAL_COMMAND_UI = '.context-view,.monaco-menu,.monaco-menu-container,.menubar,' +
       '.command-center,.part.titlebar,.part.activitybar,.part.statusbar,' +
@@ -1811,15 +1964,15 @@ function immersiveUI(config, transport) {
       lastPane = null;
     };
     if (scope === 'workbench') {
-      win.addEventListener('pointerdown', recordPointerPane, { passive: true, capture: true });
-      win.addEventListener('mousedown', recordPointerPane, { passive: true, capture: true });
-      win.addEventListener('focusin', recordFocusPane, { passive: true, capture: true });
-      win.addEventListener('focusout', event => {
+      listen(win, 'pointerdown', recordPointerPane, { passive: true, capture: true });
+      listen(win, 'mousedown', recordPointerPane, { passive: true, capture: true });
+      listen(win, 'focusin', recordFocusPane, { passive: true, capture: true });
+      listen(win, 'focusout', event => {
         if (elementAt(event.target)?.tagName === 'IFRAME' && Date.now() - lastPanePressAt >= 250) lastPane = null;
       }, { passive: true, capture: true });
-      win.addEventListener('blur', () => {
+      listen(win, 'blur', () => {
         if (doc.activeElement?.tagName === 'IFRAME') lastPane = null;
-        setTimeout(() => { if (doc.activeElement?.tagName === 'IFRAME') lastPane = null; }, 0);
+        later(() => { if (doc.activeElement?.tagName === 'IFRAME') lastPane = null; }, 0);
       });
     }
     // The specific content pane the user is working in: the most recently clicked/focused one (retained across
@@ -1840,7 +1993,7 @@ function immersiveUI(config, transport) {
       const over = target && !isCommandUI(target) ? paneOf(target) : null;
       return over && surfaceOn(over.key) ? over : null;
     }
-    win.addEventListener('keydown', event => {
+    listen(win, 'keydown', event => {
       if (!runtimeIsActive() || disabled || event.repeat || (config.browser && !event.isTrusted)) return;
       if (generic && doc.activeElement?.closest(EDITABLE)) return;
       if (pressed(event, settings.shortcuts.paragraph)) {
@@ -1897,7 +2050,7 @@ function immersiveUI(config, transport) {
   const scheduleStatusRecovery = () => {
     const delay = statusRecoveryDelays[statusFailureAttempt++];
     if (delay === undefined || !runtimeIsActive()) return;
-    statusRecoveryTimer = setTimeout(() => {
+    statusRecoveryTimer = later(() => {
       statusRecoveryTimer = undefined;
       refreshStatus();
     }, delay);
@@ -1945,15 +2098,16 @@ function immersiveUI(config, transport) {
   }
   function start() {
     scan();
-    const observer = new MutationObserver(scan);
+    const observer = trackObserver(new MutationObserver(scan));
     observer.observe(document.documentElement, { childList: true, subtree: true });
-    setInterval(scan, 1500);
+    every(scan, 1500);
     refreshStatus();
     // Settings changes (language, shortcuts, surfaces) apply within seconds, and immediately on focus.
-    setInterval(() => { if (!statusesPending) refreshStatus(); }, 10000);
-    window.addEventListener('focus', refreshStatus);
+    every(() => { if (!statusesPending) refreshStatus(); }, 10000);
+    listen(window, 'focus', refreshStatus);
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  if (document.readyState === 'loading') listen(document, 'DOMContentLoaded', start, { once: true });
   else start();
+  return { dispose: retireRuntime };
 }
 if (typeof module !== 'undefined') module.exports = immersiveUI;

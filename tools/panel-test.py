@@ -57,7 +57,7 @@ def state(provider="vscode", lang="en"):
         "targetLanguage": "zh-CN",
         "languages": [{"code": "zh-CN", "label": "简体中文"}, {"code": "zh-TW", "label": "繁體中文"}, {"code": "ja", "label": "日本語"}, {"code": "en", "label": "English"}],
         "fullPageMode": "translationOnly", "autoAI": True,
-        "translationEngine": "ai", "onlineProvider": "google", "onlineModelId": "", "onlineModels": [],
+        "translationEngine": "ai", "releaseNotifications": True, "onlineProvider": "google", "onlineModelId": "", "onlineModels": [],
         "onlineModelsError": "", "hasMyMemoryEmail": False, "onlineSourceLanguage": "auto", "onlineAuthorized": False,
         "provider": provider,
         "providers": [{"id": "vscode", "label": {"zh": "VS Code 语言模型（Copilot 等）", "de": "VS Code-Sprachmodelle (Copilot…)"}.get(lang, "VS Code language models (Copilot…)")}]
@@ -70,7 +70,8 @@ def state(provider="vscode", lang="en"):
         "modelId": "", "modelAuthorized": None, "apiModel": "", "baseUrl": "", "benchmark": None,
         "providerDefaults": None if not preset else {"model": preset.get("model", ""), "baseUrl": preset.get("baseUrl", ""),
                                                       "keyUrl": preset.get("keyUrl", ""), "keyOptional": bool(preset.get("keyOptional"))},
-        "hasKey": provider == "deepseek",
+        "hasKey": provider == "deepseek", "keyHint": "\u2022\u2022\u2022\u20221234" if provider == "deepseek" else "",
+        "apiModels": ["deepseek-chat", "deepseek-reasoner"] if provider == "deepseek" else [], "apiModelsError": "",
         "dictionary": {"status": "ready", "entries": 770238, "kind": "downloaded", "path": "", "owner": True},
         "germanDictionary": {"status": "idle", "enabled": True},
         "surfaces": {"markdownPreview": True, "releaseNotes": True, "chat": True, "settings": True, "extensionPages": True, "welcome": True, "workbenchUI": True},
@@ -133,10 +134,16 @@ def main():
             raise AssertionError("timed out waiting for " + expression + ("; page errors: " + repr(errors) if errors else ""))
 
         wait("window.__posted.some(function (m) { return m.type === 'ready'; })")
+        assert page.is_visible("#initialLoading")
+        assert page.locator(".loading-section").count() == 3
+        assert page.inner_text(".loading-mark") == "文A"
 
         post({"type": "state", "state": state("vscode", lang)})
         wait("document.getElementById('version').textContent === 'v0.3.0'")
         posted()
+        assert not page.is_visible("#initialLoading")
+        page.uncheck("#showReleaseNotes")
+        assert posted() == [{"type": "update", "key": "notifications.releaseNotes", "value": False}]
         assert not page.is_visible("#feedbackText")
         first_prefill = {"kind": "bug", "area": "browser", "text": "Error: ai-failed - demo failure\nWhat I was doing: "}
         post({"type": "state", "state": state("vscode", lang), "focus": "feedbackText", "prefill": first_prefill})
@@ -420,8 +427,15 @@ def main():
         msgs = posted()
         assert msgs and msgs[0]["type"] == "external" and msgs[0]["url"].startswith("https://"), msgs
 
-        page.click("[data-command='translateAnywhere.setApiKey']")
-        assert posted() == [{"type": "command", "command": "translateAnywhere.setApiKey"}]
+        page.fill("#apiKeyInput", "secret-1234")
+        page.click("#saveKey")
+        assert posted() == [{"type": "setKey", "provider": "deepseek", "key": "secret-1234"}]
+        assert page.input_value("#apiKeyInput") == ""
+        page.click("#keyEye")
+        assert page.get_attribute("#apiKeyInput", "type") == "text"
+        page.click("#clearKey")
+        assert posted() == [{"type": "clearKey", "provider": "deepseek"}]
+        assert page.inner_text("#keyState").endswith("1234")
 
         page.focus("#scParagraph")
         page.keyboard.press("Control+Shift+Y")
@@ -440,6 +454,7 @@ def main():
         wait("document.getElementById('dictText').textContent.includes('42%')")
         assert not page.is_visible("#dictDownload")
 
+        assert page.eval_on_selector("#translationEngine", "s => [...s.options].map(o => o.value)") == ["online", "ai", "offline"]
         page.select_option("#translationEngine", "online")
         assert posted() == [{"type": "update", "key": "translation.engine", "value": "online"}]
         s["translationEngine"] = "online"

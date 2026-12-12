@@ -1,9 +1,9 @@
 {
   "command.authorizeOnline": "允许在线翻译服务",
   "command.revokeOnline": "撤销在线翻译授权",
-  "config.translation.engine": "词典未命中、段落及全文翻译使用的引擎。已有安装仍默认使用 AI。所有模式下词典命中均在本地处理。每家在线服务需单独在本机授权。[在侧边栏选择](command:translateAnywhere.openSidebar)。",
+  "config.translation.engine": "??????????????????????? Online?Google???????? AI?",
   "config.engine.ai": "使用已有 VS Code 模型或 AI API。",
-  "config.engine.online": "使用公开免费、无需个人 API Key 的在线翻译服务（需单独授权）。",
+  "config.engine.online": "??????? Google ???????????????????",
   "config.engine.offline": "仅本地查词，不使用在线或 AI 翻译。",
   "config.online.provider": "AI Horde 更适合短选段。文本会发送给志愿者 Worker，排队可能超过含等待时间在内的 60 秒上限，长文本质量也不稳定；请勿发送机密文本或代码。Google 使用非正式实验接口，可能不可用、被拦截或限流。MyMemory 提供公开匿名 API：每天 5,000 字符，设置可选联系邮箱后为 50,000 字符，并可能保留或共享分段。服务失败时不会自动切换。",
   "config.online.modelId": "免费 AI Horde 在线服务使用的模型。留空时，AI Horde 从当前在线、适合翻译的前五个模型中自动选择。可在侧边栏选择并刷新列表。",
@@ -74,5 +74,6 @@
   "command.openMarkdownAsText": "默认以文本方式打开 Markdown 文件",
   "command.openSurfaceSettings": "选择翻译范围",
   "command.openSidebar": "打开侧边栏",
-  "config.feedback.problemBadge": "Translate Anywhere \u8bb0\u5f55\u5230\u65b0\u7684\u6269\u5c55\u81ea\u8eab\u95ee\u9898\u65f6\uff0c\u663e\u793a\u4fa7\u8fb9\u680f/\u6d3b\u52a8\u680f\u89d2\u6807\u5e76\u81ea\u52a8\u5b9a\u4f4d\u5230\u201c\u53cd\u9988\u201d\u3002\u5173\u95ed\u540e\u4ecd\u53ef\u5728\u201c\u53cd\u9988\u201d\u4e2d\u88ab\u52a8\u67e5\u770b\uff0c\u4e0d\u4f1a\u81ea\u52a8\u53d1\u9001\u7f51\u7edc\u8bf7\u6c42\u3002"
+  "config.feedback.problemBadge": "Translate Anywhere 记录到新的扩展自身问题时，显示侧边栏/活动栏角标并自动定位到“反馈”。关闭后仍可在“反馈”中被动查看，不会自动发送网络请求。",
+  "config.notifications.releaseNotes": "功能版本更新时显示一次右下角提示。关闭后仍保留侧边栏中更温和的版本说明，并可在侧边栏底部重新开启。"
 }

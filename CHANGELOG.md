@@ -2,6 +2,26 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0] - 2026-12-09
+
+### Added
+- **Online-first onboarding.** Fresh installations start with Google Online Translation. Existing 1.0.x users keep their previous behavior through an internal fallback marker; the extension never rewrites the user's engine setting. Popups and paragraph translations show a compact Allow & translate card and retry automatically after permission; each service keeps its separate revocable consent.
+- **Inline AI provider setup.** HTTP providers now keep model and base URL profiles, support password-key save/clear with only a masked hint, auto-load model lists once per session, reset URLs to presets and run a small 15-second connection test. LM Studio is available as a local OpenAI-compatible preset.
+- **Automatic cross-window bridge recovery.** A proof-authenticated three-port ladder lets a shared window take over a frozen owner with a stale-file election lock, load guard and cooldown. Renderers fail over to the highest-epoch verified owner and old owners step down.
+- **Signed runtime hot swap.** A stable loader fetches and HMAC-verifies renderer modules from the local bridge, loads them from a Blob URL, disposes the previous runtime and falls back to the embedded copy. Runtime-only changes no longer patch VS Code's installation or ask for another window reload.
+
+### Changed
+- Every long-lived command-palette prompt is owned by one dismissible manager and closes on provider/engine changes, sidebar interaction or panel hiding. Sidebar provider switching no longer opens an API-key prompt.
+- This is the final Translate Anywhere update that needs one window reload to install the stable renderer stub; later UI-only runtime updates can activate in place.
+- Release notifications now offer **Don't show again** and can be re-enabled from the sidebar footer. The sidebar itself renders a lightweight loading illustration immediately instead of opening blank.
+
+### Fixed
+- VS Code model visibility is read from a verified `state.vscdb` snapshot instead of opening the live database, preventing `SQLITE_BUSY` contention with VS Code's own state writes while preserving the last valid values during an active write.
+- The 770,238-entry offline dictionary now parses in an owned worker thread instead of the extension host. Bridge handover remains responsive, dictionary lookups return a proper loading state while parsing, and dictionary workers are terminated when a window steps down.
+
+### Security
+- Alternate bridge ports are challenged with nonce + port + owner epoch HMAC proofs before the shared token or selected text is sent. Runtime downloads are authenticated with a second body signature, and atomic shared-state writes protect thawed-owner overlap.
+
 ## [1.0.1] - 2026-12-09
 
 ### Added

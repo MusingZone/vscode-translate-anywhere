@@ -8,14 +8,18 @@ const { DEFAULT_MIRRORS, GERMAN_MIRRORS, RELEASE_TAG, locateDictionary, download
 const { PROVIDERS, buildPrompt, resolveProvider, translateWithProvider, listProviderModels } = require('./providers');
 const { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator } = require('./online');
 const { SettingsPanel } = require('./panel');
-const { compareVersions, createBridge, PORT } = require('./bridge');
-const { applyPatch, restorePatch, inspectInstallation, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('./patcher');
+const { compareVersions, createBridge, PORT, PORTS } = require('./bridge');
+const { applyPatch, restorePatch, inspectInstallation, withPatchLock, patchConfig, patchedAfter, pruneStaleStates, runtimeModule } = require('./patcher');
 const ui = require('./ui');
 const BRIDGE_GENERATION = 'renderer-relay-v1';
 const { elevatedMaintenance, readOnlyInstallReason } = require('./elevation');
 const { Vocabulary, mergeVocabulary } = require('./vocabulary');
 const { AREAS, ERROR_CODES, FEEDBACK_REQUEST_FILE, buildErrorPrefill, buildFeedbackDraft, createProblemNotifier, claimFeedbackRequest, feedbackBrowserUrl, sanitizeErrorDetail, submitFeedbackIssue, writeFeedbackRequest } = require('./feedback');
 const models = require('./models');
+const { migrateEngineDefault, resolveTranslationEngine } = require('./migrate');
+const { createPromptManager } = require('./prompts');
+const { proofFor, readOwner, writeOwner, withTakeoverLock, createFrozenDetector, canTakeOver, newerOwnerWins } = require('./bridge-election');
+const BRIDGE_PORTS = PORTS || [PORT, PORT + 1, PORT + 2];
 
 const SECTION = 'translateAnywhere';
 // Settings and state of the pre-release build that was published under a different name.
@@ -71,6 +75,10 @@ async function activate(context) {
   };
   const L = (en, zh, de = en) => ({ en, zh, de })[uiLanguage()];
   const runtimeStartedAt = Date.now();
+  const instance = crypto.randomUUID();
+  let bridgeEpoch = runtimeStartedAt;
+  let bridgePort = PORT;
+  const prompts = createPromptManager(vscode.window, vscode.ThemeIcon);
   const stateFolder = context.globalStorageUri.fsPath;
   fs.mkdirSync(stateFolder, { recursive: true });
   const errorText = error => error instanceof Error ? error.message : String(error);
@@ -112,9 +120,13 @@ async function activate(context) {
   if (!fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
   const token = fs.readFileSync(tokenFile, 'utf8');
   const version = context.extension.packageJSON.version;
-  const RELEASE_NOTE_SHOWN = 'releaseNotice.1.0.0';
-  const RELEASE_LINE_DISMISSED = 'releaseLine.1.0.0';
-  const releaseNoteActive = version.startsWith('1.0.');
+  const engineMigration = await migrateEngineDefault({
+    configuration: config(), globalState: context.globalState, secrets: context.secrets,
+    providerIds: Object.keys(PROVIDERS)
+  });
+  const RELEASE_NOTE_SHOWN = 'releaseNotice.1.1.0';
+  const RELEASE_LINE_DISMISSED = 'releaseLine.1.1.0';
+  const releaseNoteActive = version.startsWith('1.1.');
   // Read before this activation records anything, so a first install is not mistaken for an upgrade. New users get
   // only the welcome; marking both keys now keeps the 1.0 note away from their later sessions too.
   const upgradedFromZero = context.globalState.get('welcomeShown') === true || config().get('integration.enabled', false) === true;
@@ -128,8 +140,10 @@ async function activate(context) {
   // The window's UI is loaded before its extension host starts: patches written after this moment are not running here.
   const uiLoadedBefore = Date.now() - process.uptime() * 1000;
   const runtimeConfig = () => patchConfig({
-    endpoint: `http://127.0.0.1:${PORT}`, token, runtime: ui.toString(), version
+    endpoint: `http://127.0.0.1:${PORT}`, endpoints: BRIDGE_PORTS.map(port => `http://127.0.0.1:${port}`), token, runtime: ui.toString(), version
   });
+  const runtimeIdentity = () => runtimeConfig().runtimeHash.slice(0, 16);
+  const downloadableRuntime = () => ui.toString() + (process.env.TRANSLATE_ANYWHERE_TEST_RUNTIME_SUFFIX || '');
   const VOCABULARY_SYNC_KEY = 'vocabulary.sync.v1';
   context.globalState.setKeysForSync([VOCABULARY_SYNC_KEY]);
   const vocabulary = new Vocabulary(path.join(stateFolder, 'vocabulary.json'), { onChange: () => syncVocabulary() });
@@ -171,7 +185,7 @@ async function activate(context) {
     onlineTranslator.cache.clear();
   };
   context.subscriptions.push({ dispose: cancelOnline });
-  const translationEngine = () => config().get('translation.engine', 'ai');
+  const translationEngine = () => resolveTranslationEngine(config(), engineMigration.legacyAiDefault);
   const onlineProvider = () => config().get('online.provider', 'google');
   const onlineModel = () => config().get('online.modelId', '');
   const myMemoryEmailSecret = 'translateAnywhere.online.mymemory.email';
@@ -184,10 +198,8 @@ async function activate(context) {
     panel?.refresh();
   }
   // Consent is granted only by the explicit sidebar button. Changing a setting never opens a modal dialog.
-  async function authorizeOnline() {
-    const id = onlineProvider();
-    const provider = Object.hasOwn(ONLINE_PROVIDERS, id) ? ONLINE_PROVIDERS[id] : undefined;
-    if (!provider) throw new Error('Unknown online translation provider.');
+  async function authorizeOnline(id = onlineProvider()) {
+    if (!Object.hasOwn(ONLINE_PROVIDERS, id)) throw new Error('Unknown online translation provider.');
     await context.globalState.update(onlineConsentKey(id), true);
     panel?.refresh();
   }
@@ -391,7 +403,7 @@ async function activate(context) {
     const list = await visibleModels();
     if (!list.length) throw noModelsError();
     const current = configuredModelId();
-    const picker = vscode.window.createQuickPick();
+    const picker = prompts.createQuickPick();
     picker.title = L('Translate Anywhere: AI translation model', 'Translate Anywhere：选择 AI 翻译模型', 'Translate Anywhere: KI-Übersetzungsmodell');
     picker.placeholder = L('Pick a small, fast model. The speed button measures your authorized models and marks the ones suited to translation (about a minute).',
       '推荐选小而快的模型。点击测速按钮会测量已授权的模型，并标出适合翻译的模型（约一分钟）。',
@@ -399,6 +411,7 @@ async function activate(context) {
     picker.matchOnDescription = picker.matchOnDetail = true;
     const measure = { iconPath: new vscode.ThemeIcon('dashboard'), tooltip: L('Measure translation speed', '测速', 'Übersetzungstempo messen') };
     picker.buttons = [measure];
+    const owner = prompts.own(picker);
     const speed = model => {
       const timing = modelTimings.get(model.id);
       if (!timing) return '';
@@ -425,33 +438,26 @@ async function activate(context) {
     };
     render();
     const cancel = new vscode.CancellationTokenSource();
-    return new Promise(resolve => {
-      let accepted = false;
-      picker.onDidTriggerButton(async () => {
-        picker.busy = true;
-        picker.buttons = [];
-        await measureModels(list, () => {}, cancel.token);
-        if (cancel.token.isCancellationRequested) return;
-        render();
-        picker.busy = false;
-        picker.buttons = [measure];
-        panel?.refresh();
-      });
-      picker.onDidAccept(async () => {
-        const item = picker.selectedItems[0];
-        if (!item) return;
-        accepted = true;
-        picker.hide();
-        await config().update('ai.modelId', item.id, vscode.ConfigurationTarget.Global);
-        resolve(await resolveModel());
-      });
-      picker.onDidHide(() => {
-        cancel.cancel();
-        picker.dispose();
-        if (!accepted) resolve(undefined);
-      });
-      picker.show();
+    const result = owner.promise(() => cancel.cancel());
+    picker.onDidTriggerButton(async button => {
+      if (button !== measure) return;
+      picker.busy = true;
+      picker.buttons = [owner.closeButton];
+      await measureModels(list, () => {}, cancel.token);
+      if (cancel.token.isCancellationRequested) return;
+      render();
+      picker.busy = false;
+      picker.buttons = [measure, owner.closeButton];
+      panel?.refresh();
     });
+    picker.onDidAccept(async () => {
+      const item = picker.selectedItems[0];
+      if (!item) return;
+      await config().update('ai.modelId', item.id, vscode.ConfigurationTarget.Global);
+      owner.settle(await resolveModel());
+    });
+    picker.show();
+    return result;
   }
   async function runModel(model, text, timeoutMs, onDelta, signal, token, mode = 'selection') {
     const cancellation = new vscode.CancellationTokenSource();
@@ -502,6 +508,18 @@ async function activate(context) {
     return id === 'vscode' || Object.hasOwn(PROVIDERS, id) ? id : 'vscode';
   };
   const secretKey = id => `translateAnywhere.apiKey.${id}`;
+  const AI_PROFILES_KEY = 'aiProfiles.v1';
+  const aiProfiles = () => ({ ...(context.globalState.get(AI_PROFILES_KEY, {}) || {}) });
+  async function saveAiProfile(id = aiProvider()) {
+    if (id === 'vscode') return;
+    const profiles = aiProfiles();
+    profiles[id] = { apiModel: config().get('ai.apiModel', ''), baseUrl: config().get('ai.baseUrl', '') };
+    await context.globalState.update(AI_PROFILES_KEY, profiles);
+  }
+  const initialProvider = aiProvider();
+  if (initialProvider !== 'vscode' && !aiProfiles()[initialProvider]) await context.globalState.update(AI_PROFILES_KEY, {
+    ...aiProfiles(), [initialProvider]: { apiModel: config().get('ai.apiModel', ''), baseUrl: config().get('ai.baseUrl', '') }
+  });
   const httpProvider = () => resolveProvider(aiProvider(), {
     baseUrl: config().get('ai.baseUrl', ''), model: config().get('ai.apiModel', '')
   });
@@ -513,10 +531,14 @@ async function activate(context) {
       'Der Offline-Modus unterstützt nur Wörterbuchabfragen. Für Absätze/Seiten Online oder KI in der Seitenleiste wählen.'));
     if (selectedEngine === 'online') {
       const id = onlineProvider();
-      if (!onlineAuthorized(id)) throw new Error(L(
-        'Online translation needs permission. Click "Allow this service" in the Translate Anywhere sidebar.',
-        '在线翻译尚未授权。请在 Translate Anywhere 侧边栏点击“允许此服务”。',
-        'Online-Übersetzung benötigt Ihre Zustimmung. In der Translate Anywhere-Seitenleiste auf "Diesen Dienst erlauben" klicken.'));
+      if (!onlineAuthorized(id)) {
+        const error = new Error(L('Online translation needs permission. Allow the service in the compact consent card.',
+          '在线翻译尚需授权。请在简洁授权卡片中允许此服务。',
+          'Die Online-Übersetzung benötigt Ihre Zustimmung. Erlauben Sie den Dienst in der kompakten Karte.'));
+        error.code = 'CONSENT_REQUIRED';
+        error.provider = id;
+        throw error;
+      }
       const started = Date.now();
       const controller = new AbortController();
       onlineRequests.add(controller);
@@ -586,6 +608,26 @@ async function activate(context) {
       aiInFlight--;
     }
   }
+  function providerError(error, key, provider) {
+    let message = errorText(error);
+    if (key) message = message.split(key).join('[redacted]');
+    if (error?.status === 401 || error?.status === 403) return L('Key rejected', 'Key \u88ab\u62d2\u7edd', 'Schl\u00fcssel abgelehnt');
+    if (error?.status === 404) return L('Model or URL not found', '\u6a21\u578b\u6216 URL \u4e0d\u5b58\u5728', 'Modell oder URL nicht gefunden');
+    if (/fetch failed|network|ECONN|ENOTFOUND|ETIMEDOUT/i.test(message)) return L(`Cannot reach ${new URL(provider.baseUrl).host}`, `\u65e0\u6cd5\u8fde\u63a5 ${new URL(provider.baseUrl).host}`, `Keine Verbindung zu ${new URL(provider.baseUrl).host}`);
+    return L('Connection test failed', '\u8fde\u63a5\u6d4b\u8bd5\u5931\u8d25', 'Verbindungstest fehlgeschlagen');
+  }
+  async function testProviderConnection(id = aiProvider()) {
+    const provider = resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: config().get('ai.apiModel', '') });
+    const key = await context.secrets.get(secretKey(id)) || '';
+    const started = Date.now();
+    try {
+      await translateWithProvider({ provider, apiKey: key, text: 'Hello', language: LANGUAGES[targetLanguage()],
+        signal: AbortSignal.timeout(15000), maxTokens: 24 });
+      return { ok: true, elapsed: Date.now() - started, model: provider.model };
+    } catch (error) {
+      return { ok: false, elapsed: Date.now() - started, model: provider.model, error: providerError(error, key, provider) };
+    }
+  }
   // Authorizes a VS Code model, or sends a short test request to an HTTP provider.
   async function authorizeModel() {
     if (aiProvider() !== 'vscode') {
@@ -625,13 +667,13 @@ async function activate(context) {
       if (!id) return false;
     }
     const preset = PROVIDERS[id];
-    const value = await vscode.window.showInputBox({
-      title: L(`API key for ${preset.label}`, `${preset.label} 的 API Key`, `API-Schlüssel für ${preset.label}`),
+    const value = await prompts.input({
+      title: L(`API key for ${preset.label}`, `${preset.label} de API Key`, `API-Schl\u00fcssel f\u00fcr ${preset.label}`),
       prompt: L('Stored in VS Code Secret Storage (the OS keychain), never in settings.json. Leave empty and press Enter to delete the saved key.',
-        '保存在 VS Code Secret Storage（系统钥匙串）中，不会写入 settings.json。留空并回车可删除已保存的 Key。',
-        'Wird im VS Code Secret Storage (Schlüsselbund des Betriebssystems) gespeichert, nie in settings.json. Leer lassen und Enter drücken, um den gespeicherten Schlüssel zu löschen.'),
-      password: true, ignoreFocusOut: true, placeHolder: preset.keyUrl ? L(`Get a key: ${preset.keyUrl}`, `获取 Key：${preset.keyUrl}`,
-        `Schlüssel erhalten: ${preset.keyUrl}`) : ''
+        '\u4fdd\u5b58\u5728 VS Code Secret Storage \u7cfb\u7edf\u94a5\u5319\u4e32\u4e2d\uff0c\u4e0d\u4f1a\u5199\u5165 settings.json\u3002\u7559\u7a7a\u53ef\u5220\u9664\u3002',
+        'Wird im VS Code Secret Storage gespeichert und nie in settings.json geschrieben.'),
+      password: true,
+      placeHolder: preset.keyUrl ? L(`Get a key: ${preset.keyUrl}`, `\u83b7\u53d6 Key\uff1a${preset.keyUrl}`, `Schl\u00fcssel: ${preset.keyUrl}`) : ''
     });
     if (value === undefined) return false;
     if (value.trim()) await context.secrets.store(secretKey(id), value.trim());
@@ -641,17 +683,15 @@ async function activate(context) {
   }
   async function setMyMemoryEmail() {
     const stored = await context.secrets.get(myMemoryEmailSecret) || '';
-    const value = await vscode.window.showInputBox({
-      title: L('MyMemory contact email', 'MyMemory 联系邮箱', 'MyMemory-Kontaktadresse'),
-      prompt: L('Optional. MyMemory raises the anonymous allowance from 5,000 to 50,000 characters/day when a valid contact email is sent with requests. Stored in VS Code Secret Storage, not synchronized, and never shown in the sidebar. Leave empty and press Enter to remove it.',
-        '可选。发送有效联系邮箱后，MyMemory 将每天额度从 5,000 字符提高到 50,000 字符。保存在 VS Code Secret Storage 中，不同步，也不在侧边栏显示。留空回车可删除。',
-        'Optional. Mit einer gültigen Kontaktadresse erhöht MyMemory das anonyme Kontingent von 5.000 auf 50.000 Zeichen/Tag. In VS Code Secret Storage gespeichert, nicht synchronisiert und nie in der Seitenleiste angezeigt. Leer lassen und Enter drücken, um es zu löschen.'),
+    const value = await prompts.input({
+      title: L('MyMemory contact email', 'MyMemory \u8054\u7cfb\u90ae\u7bb1', 'MyMemory-Kontaktadresse'),
+      prompt: L('Optional. A valid contact email raises the daily MyMemory allowance from 5,000 to 50,000 characters. Stored in Secret Storage.',
+        '\u53ef\u9009\u3002\u6709\u6548\u8054\u7cfb\u90ae\u7bb1\u53ef\u5c06 MyMemory \u6bcf\u65e5\u989d\u5ea6\u4ece 5,000 \u63d0\u9ad8\u5230 50,000 \u5b57\u7b26\u3002',
+        'Optional. Eine g\u00fcltige Kontaktadresse erh\u00f6ht das t\u00e4gliche MyMemory-Limit auf 50.000 Zeichen.'),
       value: stored ? '' : undefined,
-      placeHolder: stored
-        ? L('A contact email is saved; enter a new one, or leave empty to remove it.', '已保存联系邮箱；可输入新地址，或留空删除。', 'Eine Kontaktadresse ist gespeichert; neue eingeben oder leer lassen zum Löschen.')
-        : L('you@example.com (optional)', 'you@example.com（可选）', 'you@example.com (optional)'),
+      placeHolder: stored ? L('Saved; enter a replacement or leave empty to remove it.', '\u5df2\u4fdd\u5b58\uff1b\u7559\u7a7a\u53ef\u5220\u9664\u3002', 'Gespeichert; leer lassen zum Entfernen.') : 'you@example.com (optional)',
       validateInput: value => !value.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? undefined
-        : L('Enter a valid email address or leave it empty.', '请输入有效邮箱，或留空。', 'Gültige E-Mail-Adresse eingeben oder leer lassen.')
+        : L('Enter a valid email address or leave it empty.', '\u8bf7\u8f93\u5165\u6709\u6548\u90ae\u7bb1\u6216\u7559\u7a7a\u3002', 'G\u00fcltige E-Mail-Adresse eingeben oder leer lassen.')
     });
     if (value === undefined) return;
     if (value.trim()) await context.secrets.store(myMemoryEmailSecret, value.trim());
@@ -662,68 +702,59 @@ async function activate(context) {
   async function pickProvider(includeVsCode = true) {
     const current = aiProvider();
     const items = [
-      ...(includeVsCode ? [{ id: 'vscode', label: L('VS Code language models (GitHub Copilot etc.)', 'VS Code 语言模型（GitHub Copilot 等）',
-        'VS Code-Sprachmodelle (GitHub Copilot usw.)'), description: L('no API key needed', '无需 API Key',
-        'kein API-Schlüssel nötig') }] : []),
-      ...Object.entries(PROVIDERS).map(([id, preset]) => ({ id, label: preset.label, description: preset.model ? `${preset.model}` : '' }))
-    ].map(item => ({ ...item, description: `${item.description || ''}${item.id === current ? L(' · current', ' · 当前', ' · aktuell') : ''}` }));
-    const picked = await vscode.window.showQuickPick(items, { title: L('Translate Anywhere: AI provider', 'Translate Anywhere：AI 服务商',
-      'Translate Anywhere: KI-Anbieter') });
+      ...(includeVsCode ? [{ id: 'vscode', label: L('VS Code language models (GitHub Copilot etc.)', 'VS Code \u8bed\u8a00\u6a21\u578b\uff08GitHub Copilot \u7b49\uff09', 'VS Code-Sprachmodelle'), description: L('no API key needed', '\u65e0\u9700 API Key', 'kein API-Schl\u00fcssel n\u00f6tig') }] : []),
+      ...Object.entries(PROVIDERS).map(([id, preset]) => ({ id, label: preset.label, description: preset.model || '' }))
+    ].map(item => ({ ...item, description: `${item.description || ''}${item.id === current ? L(' ? current', ' ? \u5f53\u524d', ' ? aktuell') : ''}` }));
+    const picked = await prompts.pick(items, { title: L('Translate Anywhere: AI provider', 'Translate Anywhere\uff1aAI \u670d\u52a1\u5546', 'Translate Anywhere: KI-Anbieter') });
     return picked?.id;
   }
   async function switchProvider(id) {
+    if (id !== 'vscode' && !Object.hasOwn(PROVIDERS, id)) throw new Error(`Unknown AI provider: ${id}`);
+    const previous = aiProvider();
+    if (id === previous) return;
+    await saveAiProfile(previous);
     const target = vscode.ConfigurationTarget.Global;
-    if (id !== aiProvider()) {
-      await config().update('ai.provider', id === 'vscode' ? undefined : id, target);
-      await config().update('ai.apiModel', undefined, target);
-      await config().update('ai.baseUrl', undefined, target);
-    }
-    if (id !== 'vscode' && !PROVIDERS[id].keyOptional && !await context.secrets.get(secretKey(id))) await setApiKey(id);
+    await config().update('ai.provider', id === 'vscode' ? undefined : id, target);
+    const profile = aiProfiles()[id] || {};
+    await config().update('ai.apiModel', profile.apiModel || undefined, target);
+    await config().update('ai.baseUrl', profile.baseUrl || undefined, target);
+    panel?.refresh();
+    if (id !== 'vscode' && !PROVIDERS[id].keyOptional && !await context.secrets.get(secretKey(id))) panel?.focus('apiKeyInput');
   }
   // Model list of the HTTP provider; typing a name that is not listed is allowed.
   async function chooseApiModel() {
     const id = aiProvider();
     const preset = PROVIDERS[id];
     const current = config().get('ai.apiModel', '') || preset.model;
-    const picker = vscode.window.createQuickPick();
-    picker.title = L(`Translate Anywhere: ${preset.label} model`, `Translate Anywhere：${preset.label} 模型`, `Translate Anywhere: ${preset.label}-Modell`);
-    picker.placeholder = L('Pick a model or type any model name and press Enter', '选择模型，或直接输入模型名后回车',
-      'Modell auswählen oder beliebigen Modellnamen eingeben und Enter drücken');
+    const picker = prompts.createQuickPick();
+    const owner = prompts.own(picker);
+    picker.title = L(`Translate Anywhere: ${preset.label} model`, `Translate Anywhere\uff1a${preset.label} \u6a21\u578b`, `Translate Anywhere: ${preset.label}-Modell`);
+    picker.placeholder = L('Pick a model or type any model name and press Enter', '\u9009\u62e9\u6a21\u578b\uff0c\u6216\u76f4\u63a5\u8f93\u5165\u6a21\u578b\u540d\u540e\u56de\u8f66', 'Modell ausw\u00e4hlen oder Namen eingeben und Enter dr\u00fccken');
     picker.busy = true;
-    const toItems = names => [...new Set([current, preset.model, ...names].filter(Boolean))]
-      .map(name => ({ label: name, description: [name === preset.model ? L('default', '默认',
-        'Standard') : '', name === current ? L('current', '当前',
-        'aktuell') : ''].filter(Boolean).join(' · ') }));
+    const toItems = names => [...new Set([current, preset.model, ...names].filter(Boolean))].map(name => ({ label: name }));
     picker.items = toItems([]);
+    const result = owner.promise();
+    picker.onDidAccept(async () => {
+      const name = (picker.selectedItems[0]?.label || picker.value).trim();
+      if (!name) return;
+      await config().update('ai.apiModel', name === preset.model ? undefined : name, vscode.ConfigurationTarget.Global);
+      await saveAiProfile(id);
+      owner.settle(name);
+    });
     picker.show();
-    // The model field may still be empty for a custom endpoint; listing does not need it.
-    const showListError = error => {
-      picker.placeholder = L(`Could not list models (${errorText(error)}); type a model name`, `无法获取模型列表（${errorText(error)}）；请直接输入模型名`,
-        `Modelle konnten nicht abgerufen werden (${errorText(error)}); bitte Modellnamen eingeben`);
-    };
     Promise.resolve().then(async () => listProviderModels({
       provider: resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: current || 'any' }),
       apiKey: await context.secrets.get(secretKey(id)) || '', signal: AbortSignal.timeout(15000)
-    }))
-      .then(names => { picker.items = toItems(names); }, showListError)
-      .finally(() => { picker.busy = false; });
-    return new Promise(resolve => {
-      let accepted = false;
-      picker.onDidAccept(async () => {
-        const name = (picker.selectedItems[0]?.label || picker.value).trim();
-        if (!name) return;
-        accepted = true;
-        picker.hide();
-        await config().update('ai.apiModel', name === preset.model ? undefined : name, vscode.ConfigurationTarget.Global);
-        resolve(name);
-      });
-      picker.onDidHide(() => { picker.dispose(); if (!accepted) resolve(undefined); });
-    });
+    })).then(names => { if (!owner.input) return; picker.items = toItems(names); }, error => {
+      picker.placeholder = L(`Could not list models (${errorText(error)}); type a model name`, `\u65e0\u6cd5\u83b7\u53d6\u6a21\u578b\u5217\u8868\uff1a${errorText(error)}`, `Modelle nicht abrufbar: ${errorText(error)}`);
+    }).finally(() => { picker.busy = false; });
+    return result;
   }
   // Dictionary: a user-chosen file, the copy bundled in the offline VSIX, or a one-time download.
   const dictionaryInfo = JSON.parse(fs.readFileSync(context.asAbsolutePath('data/dictionary-source.json'), 'utf8'));
   let dictionary;
   let dictionaryPromise;
+  let dictionaryAbort;
   let downloadPromise;
   let dictionaryState = { status: 'idle' };
   // After a failed automatic download, wait before retrying and warn only once per window.
@@ -737,7 +768,11 @@ async function activate(context) {
     });
   }
   const loadDictionary = () => {
-    dictionaryPromise ||= (async () => {
+    if (dictionaryPromise) return dictionaryPromise;
+    const controller = new AbortController();
+    dictionaryAbort = controller;
+    let tracked;
+    const work = (async () => {
       let found = findDictionary();
       if (!found) {
         if (!config().get('dictionary.autoDownload', true)) {
@@ -751,22 +786,39 @@ async function activate(context) {
         if (!found) throw new Error(L('The offline dictionary is not installed.', '离线词典尚未安装。', 'Das Offline-Wörterbuch ist nicht installiert.'));
       }
       setDictionaryState({ status: 'loading', kind: found.kind, file: found.file });
-      const loaded = await Dictionary.load(found.file);
-      const entries = found.kind === 'custom' ? Object.keys(loaded.entries).length : dictionaryInfo.entries;
+      const loaded = await Dictionary.load(found.file, 'en', { signal: controller.signal });
+      if (controller.signal.aborted) {
+        loaded.dispose?.();
+        return undefined;
+      }
+      const entries = found.kind === 'custom'
+        ? loaded.entryCount ?? Object.keys(loaded.entries || {}).length
+        : dictionaryInfo.entries;
       dictionary = loaded;
       setDictionaryState({ status: 'ready', kind: found.kind, file: found.file, entries });
       output.appendLine(`Dictionary loaded (${found.kind}, ${entries} entries): ${found.file}`);
       return loaded;
-    })().catch(error => {
+    })();
+    tracked = work.catch(error => {
+      if (dictionaryPromise !== tracked) return undefined;
       dictionaryPromise = undefined;
+      dictionaryAbort = undefined;
+      if (error?.code === 'ABORT_ERR' || error?.name === 'AbortError') return undefined;
       if (dictionaryState.status !== 'missing') setDictionaryState({ status: 'error', error: errorText(error) });
       throw error;
     });
-    return dictionaryPromise;
+    dictionaryPromise = tracked;
+    return tracked;
   };
-  function reloadDictionary() {
+  function releaseDictionary() {
+    dictionaryAbort?.abort();
+    dictionaryAbort = undefined;
+    dictionary?.dispose?.();
     dictionary = undefined;
     dictionaryPromise = undefined;
+  }
+  function reloadDictionary() {
+    releaseDictionary();
     if (server) loadDictionary().catch(logError);
     else setDictionaryState({ status: 'idle' });
   }
@@ -842,6 +894,7 @@ async function activate(context) {
   const germanInfo = JSON.parse(fs.readFileSync(context.asAbsolutePath('data/dictionary-de-source.json'), 'utf8'));
   let germanDictionary;
   let germanPromise;
+  let germanAbort;
   let germanDownload;
   let germanRetryAt = 0;
   let germanState = { status: 'idle' };
@@ -880,7 +933,11 @@ async function activate(context) {
     return germanDownload;
   }
   const loadGerman = ({ manual = false } = {}) => {
-    germanPromise ||= (async () => {
+    if (germanPromise) return germanPromise;
+    const controller = new AbortController();
+    germanAbort = controller;
+    let tracked;
+    const work = (async () => {
       let found = findGerman();
       if (!found) {
         if (!manual && (!config().get('dictionary.german', true) || Date.now() < germanRetryAt)) {
@@ -891,17 +948,41 @@ async function activate(context) {
         if (!found) throw new Error(L('The German dictionary is not installed.', '德汉词典尚未安装。', 'Das Deutsch-Chinesisch-Wörterbuch ist nicht installiert.'));
       }
       setGermanState({ status: 'loading', kind: found.kind });
-      germanDictionary = await Dictionary.load(found.file, 'de');
+      const loaded = await Dictionary.load(found.file, 'de', { signal: controller.signal });
+      if (controller.signal.aborted) {
+        loaded.dispose?.();
+        return undefined;
+      }
+      germanDictionary = loaded;
       setGermanState({ status: 'ready', kind: found.kind, entries: germanInfo.entries });
       output.appendLine(`German dictionary loaded (${found.kind}, ${germanInfo.entries} entries): ${found.file}`);
       return germanDictionary;
-    })().catch(error => {
+    })();
+    tracked = work.catch(error => {
+      if (germanPromise !== tracked) return undefined;
       germanPromise = undefined;
+      germanAbort = undefined;
+      if (error?.code === 'ABORT_ERR' || error?.name === 'AbortError') return undefined;
       if (germanState.status !== 'error') setGermanState({ status: 'idle' });
       throw error;
     });
-    return germanPromise;
+    germanPromise = tracked;
+    return tracked;
   };
+  function releaseGermanDictionary() {
+    germanAbort?.abort();
+    germanAbort = undefined;
+    germanDictionary?.dispose?.();
+    germanDictionary = undefined;
+    germanPromise = undefined;
+  }
+  function releaseDictionaries() {
+    releaseDictionary();
+    releaseGermanDictionary();
+    setDictionaryState({ status: 'idle' });
+    setGermanState({ status: 'idle' });
+  }
+  context.subscriptions.push({ dispose: releaseDictionaries });
   // German context: HanDeDict first. A miss on a word without umlauts (an English term inside German text, or a
   // misdetected context) falls back to the English dictionary, so English lookups behave exactly as before.
   async function lookupAny(text, language) {
@@ -1110,32 +1191,20 @@ async function activate(context) {
     await vscode.commands.executeCommand('markdown.showPreview', file);
   }
   // Another window may be busy starting up (e.g. after a crash restores several windows), so retry before giving up.
-  async function probeSharedBridge() {
-    let lastError;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      let response;
-      try {
-        response = await fetch(`http://127.0.0.1:${PORT}/status`, {
-          method: 'POST',
-          headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token },
-          signal: AbortSignal.timeout(5000)
-        });
-      } catch (error) {
-        lastError = error;
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        continue;
-      }
-      const status = await response.json().catch(() => ({}));
-      if (!response.ok || status.service !== 'immersive-translate-vscode') {
-        throw Object.assign(new Error(`Port ${PORT} is used by another program; it was left untouched.`), { foreign: true });
-      }
-      return status;
+  async function probeSharedBridge(port = PORT) {
+    const response = await fetch(`http://127.0.0.1:${port}/status`, {
+      method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token },
+      signal: AbortSignal.timeout(3000)
+    });
+    const status = await response.json().catch(() => ({}));
+    if (!response.ok || status.service !== 'immersive-translate-vscode') {
+      throw Object.assign(new Error(`Port ${port} is used by another program; it was left untouched.`), { foreign: port === PORT });
     }
-    throw lastError;
+    return status;
   }
   // The owner answers translations for every window, so a newer extension host must replace an older owner.
   async function requestHandover({ legacyFocus = false, sameVersionBuild = false } = {}) {
-    const build = sameVersionBuild ? { uiHash: runtimeConfig().uiHash, runtimeStartedAt } : {};
+    const build = sameVersionBuild ? { uiHash: runtimeIdentity(), runtimeStartedAt } : {};
     const response = await fetch(`http://127.0.0.1:${PORT}/handover`, {
       method: 'POST',
       headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token, 'Content-Type': 'application/json' },
@@ -1148,12 +1217,13 @@ async function activate(context) {
   function handOver(request) {
     const requester = typeof request === 'string' ? { version: request } : request;
     const comparison = compareVersions(requester.version, version);
-    const sameVersionNewerBuild = comparison === 0 && requester.uiHash !== runtimeConfig().uiHash &&
+    const sameVersionNewerBuild = comparison === 0 && requester.uiHash !== runtimeIdentity() &&
       requester.runtimeStartedAt > runtimeStartedAt;
     if (!server || (comparison <= 0 && !sameVersionNewerBuild)) return false;
     const old = server;
     server = undefined;
     sharedBridge = true;
+    releaseDictionaries();
     output.appendLine(`Handing the local bridge to a window running version ${requester.version}.`);
     // Let the reply leave first; running translations finish on their open connections.
     setTimeout(() => { old.close(); old.closeIdleConnections?.(); panel?.refresh(); }, 50);
@@ -1177,71 +1247,136 @@ async function activate(context) {
     bridgeStarting ||= startBridgeOnce().finally(() => { bridgeStarting = undefined; });
     return bridgeStarting;
   }
-  const bridgeOptions = () => ({
-    token, dictionary: { lookup: lookupAny }, translate, vocabulary,
+  let movedBridge;
+  const frozenOwner = createFrozenDetector();
+  const bridgeOptions = (port = bridgePort, epoch = bridgeEpoch) => ({
+    token, port, epoch, instance, dictionary: { lookup: lookupAny }, translate, vocabulary,
+    getRuntime: () => runtimeModule(downloadableRuntime()),
     onRevokeOnline: revokeOnline,
+    onAuthorizeOnline: authorizeOnline,
+    onOpenPanel: () => vscode.commands.executeCommand('translateAnywhere.openSidebar'),
     onHandover: handOver,
     onTip: action => recordTip(action).catch(logError),
     onFeedback: payload => writeFeedbackRequest(stateFolder, payload),
     isEnabled: () => config().get('integration.enabled', false),
-    getStatus: () => ({ version, bridgeGeneration: BRIDGE_GENERATION, uiHash: runtimeConfig().uiHash, runtimeStartedAt, settings: runtimeSettings() }),
+    shouldMove: () => movedBridge,
+    onRuntimeStatus: info => { rendererSwapReports++; rendererHotSwap = info.hotSwap; if (!info.hotSwap && info.hash) rendererFallbackHash = info.hash; },
+    getStatus: () => ({ version, bridgeGeneration: BRIDGE_GENERATION, uiHash: runtimeIdentity(),
+      runtimeHash: runtimeIdentity(), runtimeStartedAt, hotSwap: rendererHotSwap, runtimeSwapReports: rendererSwapReports, settings: runtimeSettings(), endpoints: BRIDGE_PORTS }),
     onError: logBridgeError
   });
-  const listen = () => createBridge(bridgeOptions());
+  let rendererHotSwap = true;
+  let rendererSwapReports = 0;
+  let rendererFallbackHash = '';
+  const listen = (port = bridgePort, epoch = bridgeEpoch) => createBridge(bridgeOptions(port, epoch));
   async function startBridgeOnce() {
     try {
-      server = await listen();
+      server = await listen(PORT);
+      bridgePort = PORT;
     } catch (error) {
       if (error.code !== 'EADDRINUSE') throw error;
-      // Heartbeat keeps retrying and takes over the port if the owning window goes away.
       sharedBridge = true;
       let status;
-      try {
-        status = await probeSharedBridge();
-      } catch (probeError) {
-        if (probeError.foreign) { sharedBridge = false; throw probeError; }
-        output.appendLine(`Shared bridge not responding yet (${errorText(probeError)}); will retry in background.`);
+      try { status = await probeSharedBridge(); }
+      catch (probeError) {
+        if (probeError.foreign && probeError.message.includes('another program')) { sharedBridge = false; throw probeError; }
+        output.appendLine(`Shared bridge not responding yet (${errorText(probeError)}); takeover monitoring is active.`);
+        frozenOwner.fail();
         return;
       }
       const ownerVersion = typeof status?.version === 'string' ? status.version : '';
       const comparison = ownerVersion ? compareVersions(version, ownerVersion) : 0;
-      const legacyFocusHandover = comparison === 0 && status.focusHandover === true &&
-        status.bridgeGeneration !== BRIDGE_GENERATION;
-      const ownerBuild = typeof status.uiHash === 'string' ? status.uiHash : '';
+      const legacyFocusHandover = comparison === 0 && status.focusHandover === true && status.bridgeGeneration !== BRIDGE_GENERATION;
+      const ownerBuild = typeof status.runtimeHash === 'string' ? status.runtimeHash : (typeof status.uiHash === 'string' ? status.uiHash : '');
       const buildKey = `${ownerBuild}:${Number.isSafeInteger(status.runtimeStartedAt) ? status.runtimeStartedAt : 'legacy'}`;
-      const ownerHasKnownStart = Number.isSafeInteger(status.runtimeStartedAt);
-      const sameVersionBuild = comparison === 0 && ownerBuild && ownerBuild !== runtimeConfig().uiHash &&
-        refusedSameBuildOwner !== buildKey && (!ownerHasKnownStart || runtimeStartedAt > status.runtimeStartedAt);
+      const sameVersionBuild = comparison === 0 && ownerBuild && ownerBuild !== runtimeIdentity() &&
+        refusedSameBuildOwner !== buildKey && (!Number.isSafeInteger(status.runtimeStartedAt) || runtimeStartedAt > status.runtimeStartedAt);
       if (ownerVersion && (comparison > 0 || legacyFocusHandover || sameVersionBuild)) {
         let outcome = await requestHandover({ legacyFocus: legacyFocusHandover, sameVersionBuild }).catch(() => 'refused');
         if (outcome === 'accepted') {
           for (let attempt = 0; attempt < 10 && !server; attempt++) {
             await new Promise(resolve => setTimeout(resolve, 100));
-            try { server = await listen(); } catch (listenError) { if (listenError.code !== 'EADDRINUSE') throw listenError; }
+            try { server = await listen(PORT); bridgePort = PORT; }
+            catch (listenError) { if (listenError.code !== 'EADDRINUSE') throw listenError; }
           }
-        } else if ((outcome === 'unsupported' || outcome === 'refused') && comparison > 0) {
+        } else if (!server && comparison > 0) {
           output.appendLine(`The bridge-owning window runs older version ${ownerVersion} and refused handover.`);
           warnStaleOwner(ownerVersion).catch(logError);
-        } else if (!server && comparison === 0 && sameVersionBuild) {
-          refusedSameBuildOwner = buildKey;
-          output.appendLine(`The same-version bridge owner refused build handover; continuing quietly as a shared bridge.`);
-        }
+        } else if (!server && sameVersionBuild) refusedSameBuildOwner = buildKey;
         if (!server) return;
         output.appendLine(`Took over the local bridge from version ${ownerVersion}.`);
       } else {
         if (staleOwner) { staleOwner = ''; panel?.refresh(); }
         if (!reuseLogged) output.appendLine('Reusing the authenticated local bridge from another VS Code window.');
         reuseLogged = true;
+        frozenOwner.succeed();
         return;
       }
     }
     sharedBridge = false;
+    movedBridge = undefined;
     refusedSameBuildOwner = '';
+    frozenOwner.reset();
+    bridgeEpoch = Math.max(bridgeEpoch, Date.now());
+    writeOwner(stateFolder, { port: bridgePort, epoch: bridgeEpoch, instance, pid: process.pid, at: Date.now() });
     if (staleOwner) { staleOwner = ''; panel?.refresh(); }
     loadDictionary().catch(logError);
     const owned = server;
     context.subscriptions.push({ dispose: () => owned.close() });
-    output.appendLine(`Local bridge listening on 127.0.0.1:${PORT}`);
+    output.appendLine(`Local bridge listening on 127.0.0.1:${bridgePort}`);
+  }
+  let takeoverLogOnce = false;
+  async function takeOverFrozenOwner() {
+    const previous = readOwner(stateFolder);
+    if (!canTakeOver(previous)) return false;
+    return withTakeoverLock(stateFolder, async () => {
+      const latest = readOwner(stateFolder);
+      if (!canTakeOver(latest)) return false;
+      try { await probeSharedBridge(PORT); return false; }
+      catch (error) {
+        if (error.foreign && error.message.includes('another program')) return false;
+      }
+      for (const port of BRIDGE_PORTS) {
+        try {
+          bridgeEpoch = Math.max(Date.now(), Number(latest?.epoch || 0) + 1);
+          bridgePort = port;
+          server = await listen(port, bridgeEpoch);
+          sharedBridge = false;
+          movedBridge = undefined;
+          frozenOwner.reset();
+          writeOwner(stateFolder, { port, epoch: bridgeEpoch, instance, pid: process.pid, at: Date.now() });
+          loadDictionary().catch(logError);
+          context.subscriptions.push({ dispose: () => server?.close() });
+          output.appendLine(`Took over a frozen bridge owner on 127.0.0.1:${port}.`);
+          panel?.refresh();
+          return true;
+        } catch (error) { if (error.code !== 'EADDRINUSE') throw error; }
+      }
+      if (!takeoverLogOnce) output.appendLine('Bridge takeover skipped: every local port in the ladder is occupied.');
+      takeoverLogOnce = true;
+      return false;
+    }) === true;
+  }
+  let ownerFileCheckedAt = 0;
+  async function checkForStepDown() {
+    if (!server || Date.now() - ownerFileCheckedAt < 2000) return;
+    ownerFileCheckedAt = Date.now();
+    const owner = readOwner(stateFolder);
+    if (!newerOwnerWins({ instance, epoch: bridgeEpoch }, owner, BRIDGE_PORTS)) return;
+    try {
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const response = await fetch(`http://127.0.0.1:${owner.port}/status` + '?' + `nonce=${nonce}`, { headers: { Origin: 'vscode-file://vscode-app' }, signal: AbortSignal.timeout(2000) });
+      const status = await response.json();
+      if (!response.ok || status.proof !== proofFor(token, nonce, owner.port, status.epoch) || Number(status.epoch) < Number(owner.epoch)) return;
+      movedBridge = { port: owner.port };
+      const old = server;
+      server = undefined;
+      sharedBridge = true;
+      releaseDictionaries();
+      setTimeout(() => old.close(), 25);
+      panel?.refresh();
+      output.appendLine(`Stepping down for bridge ${owner.instance} on port ${owner.port}.`);
+    } catch { /* the candidate may already be gone */ }
   }
   async function maintain(mode) {
     return withPatchLock(stateFolder, () => maintainUnlocked(mode));
@@ -1359,16 +1494,23 @@ async function activate(context) {
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
     }
   }
-  // Upgrades from 0.x get one short note; first installs only see the welcome, and the sidebar line covers everyone.
+  // Existing users get one 1.1 note; new users only get onboarding.
   async function offerReleaseNote() {
-    if (!upgradedFromZero || !releaseNoteActive || context.globalState.get(RELEASE_NOTE_SHOWN) || !vscode.window.state.focused) return;
+    if (!upgradedFromZero || !releaseNoteActive || !config().get('notifications.releaseNotes', true) ||
+        context.globalState.get(RELEASE_NOTE_SHOWN) || !vscode.window.state.focused) return;
     await context.globalState.update(RELEASE_NOTE_SHOWN, true);
-    const feedback = L('Share feedback', '反馈一下', 'Feedback geben');
-    const choice = await vscode.window.showInformationMessage(L(
-      'Translate Anywhere 1.0 is here, one month after release—share feedback in the sidebar.',
-      'Translate Anywhere 首次发布整整一个月，1.0 正式版来了；使用中如遇问题，欢迎在侧边栏的「反馈」区告诉我。',
-      'Translate Anywhere 1.0 ist da – einen Monat nach dem ersten Release; bei Problemen können Sie Feedback in der Seitenleiste nutzen.'), feedback);
+    const feedback = L('Share feedback', '\u53cd\u9988\u4e00\u4e0b', 'Feedback geben');
+    const hide = L("Don't show again", '\u4ee5\u540e\u4e0d\u518d\u663e\u793a', 'Nicht mehr anzeigen');
+    const message = L('Translate Anywhere 1.1: Online is the new-user default, and UI-only updates now hot-swap without a reload.',
+      'Translate Anywhere 1.1\uff1a\u65b0\u5b89\u88c5\u9ed8\u8ba4\u4f7f\u7528 Online\uff0c\u540e\u7eed\u4ec5 UI \u66f4\u65b0\u53ef\u70ed\u66ff\u6362\uff0c\u65e0\u9700\u91cd\u8f7d\u7a97\u53e3\u3002',
+      'Translate Anywhere 1.1: Online ist der neue Standard, und reine UI-Updates werden k\u00fcnftig ohne Neuladen ausgetauscht.');
+    const autoRestart = L('Restart extensions automatically', '\u66f4\u65b0\u540e\u81ea\u52a8\u91cd\u542f\u6269\u5c55', 'Erweiterungen automatisch neu starten');
+    let supportsAutoRestart = false;
+    try { const inspection = vscode.workspace.getConfiguration('extensions').inspect('autoRestart'); supportsAutoRestart = Object.values(inspection || {}).some(value => value !== undefined); } catch {}
+    const choice = await vscode.window.showInformationMessage(message, feedback, ...(supportsAutoRestart ? [autoRestart] : []), hide);
     if (choice === feedback) await reportIssue();
+    else if (choice === autoRestart) await vscode.workspace.getConfiguration('extensions').update('autoRestart', true, vscode.ConfigurationTarget.Global);
+    else if (choice === hide) await config().update('notifications.releaseNotes', false, vscode.ConfigurationTarget.Global);
   }
   async function offerInactiveCodeReload(message) {
     if (!vscode.window.state.focused) return;
@@ -1385,6 +1527,7 @@ async function activate(context) {
     const result = await maintain('apply');
     // Another window (or an earlier run) may have patched after this window's UI was loaded.
     const loadedStale = !result.changed && patchedAfter(vscode.env.appRoot, stateFolder, uiLoadedBefore);
+    const runtimeNeedsReload = result.runtimeChanged === true && rendererHotSwap === false && rendererFallbackHash && rendererFallbackHash !== runtimeConfig().runtimeHash;
     if (result.browserUnsupported) {
       const message = L('Translate Anywhere: this VS Code version has an unsupported integrated browser layout. Other surfaces remain available.',
         'Translate Anywhere：当前 VS Code 的内嵌浏览器布局暂不受支持，其他界面仍可使用。',
@@ -1416,13 +1559,13 @@ async function activate(context) {
         'Translate Anywhere is ready. Reload to finish; a running Chat/Agent turn may be interrupted.',
         'Translate Anywhere 已就绪。重载后完成启用；进行中的 Chat/Agent 回合可能被中断。',
         'Translate Anywhere ist bereit. Neu laden schließt die Einrichtung ab; ein laufender Chat-/Agent-Turn könnte unterbrochen werden.'));
-    } else if (loadedStale) {
+    } else if (loadedStale || runtimeNeedsReload) {
       await offerActivation(L(
         'Translate Anywhere was updated. Reload to finish; a running Chat/Agent turn may be interrupted.',
         'Translate Anywhere 已更新。重载后完成启用；进行中的 Chat/Agent 回合可能被中断。',
         'Translate Anywhere wurde aktualisiert. Neu laden schließt die Einrichtung ab; ein laufender Chat-/Agent-Turn könnte unterbrochen werden.'));
     }
-    return result.mainChanged || result.changed || loadedStale;
+    return result.mainChanged || result.changed || loadedStale || runtimeNeedsReload;
   }
   async function enable() {
     if (!config().get('integration.enabled', false)) {
@@ -1577,7 +1720,7 @@ async function activate(context) {
       if (choice === report) await reportIssue({ code: 'command-failed', detail: errorText(error) });
     }
   };
-  context.subscriptions.push(
+  context.subscriptions.push({ dispose: () => prompts.dismiss('extension-disposed') },
     vscode.commands.registerCommand('translateAnywhere.enable', guarded(enable)),
     vscode.commands.registerCommand('translateAnywhere.authorizeOnline', guarded(authorizeOnline)),
     vscode.commands.registerCommand('translateAnywhere.revokeOnline', guarded(async () => {
@@ -1636,8 +1779,7 @@ async function activate(context) {
       await vscode.window.showInformationMessage(L('Offline dictionary installed.', '离线词典已安装。', 'Offline-Wörterbuch installiert.'));
     })),
     vscode.commands.registerCommand('translateAnywhere.downloadGermanDictionary', guarded(async () => {
-      germanDictionary = undefined;
-      germanPromise = undefined;
+      releaseGermanDictionary();
       germanRetryAt = 0;
       await loadGerman({ manual: true });
       await vscode.window.showInformationMessage(L('German–Chinese dictionary installed.', '德汉词典已安装。', 'Deutsch-Chinesisch-Wörterbuch installiert.'));
@@ -1651,9 +1793,10 @@ async function activate(context) {
       if (!file) return;
       // Validate before saving the setting so a bad file never replaces a working dictionary.
       const loaded = await Dictionary.load(file.fsPath);
-      let sample;
-      for (const word in loaded.entries) { sample = loaded.entries[word]; break; }
-      if (!Array.isArray(sample)) throw new Error(L('Not a Translate Anywhere dictionary file.', '不是有效的词典文件。', 'Keine gültige Translate Anywhere-Wörterbuchdatei.'));
+      try {
+        const sample = loaded.sample ? await loaded.sample() : Object.values(loaded.entries || {})[0];
+        if (!Array.isArray(sample)) throw new Error(L('Not a Translate Anywhere dictionary file.', '不是有效的词典文件。', 'Keine gültige Translate Anywhere-Wörterbuchdatei.'));
+      } finally { loaded.dispose?.(); }
       await config().update('dictionary.path', file.fsPath, vscode.ConfigurationTarget.Global);
     })),
     vscode.commands.registerCommand('translateAnywhere.useDefaultDictionary', guarded(() =>
@@ -1688,7 +1831,7 @@ async function activate(context) {
         `${vocabulary.list().length} Einträge nach ${target.fsPath} exportiert`));
     })),
     vscode.commands.registerCommand('translateAnywhere.removeVocabulary', guarded(async () => {
-      const picked = await vscode.window.showQuickPick(
+      const picked = await prompts.pick(
         vocabulary.list().map(entry => ({ label: entry.text, description: entry.translation.replace(/\s+/g, ' ').slice(0, 80) })),
         { canPickMany: true, title: L('Select vocabulary entries to remove', '选择要从生词本删除的条目',
           'Zu entfernende Einträge der Vokabelliste auswählen'), matchOnDescription: true }
@@ -1722,8 +1865,19 @@ async function activate(context) {
       output.show(true);
     })
   );
-  const heartbeat = setInterval(() => {
-    if (sharedBridge) startBridge().catch(logError);
+  const heartbeat = setInterval(async () => {
+    const timing = frozenOwner.heartbeat();
+    if (timing.late) output.appendLine('Bridge heartbeat ran more than 5 s late; frozen-owner counter reset.');
+    if (server) return checkForStepDown().catch(logError);
+    if (!sharedBridge) return startBridge().catch(logError);
+    try {
+      await probeSharedBridge();
+      frozenOwner.succeed();
+      await startBridge();
+    } catch (probeError) {
+      if (frozenOwner.fail() && await takeOverFrozenOwner()) return;
+      startBridge().catch(logError);
+    }
   }, 10000);
   context.subscriptions.push({ dispose: () => clearInterval(heartbeat) });
   // globalState has no change event: pick up entries synced from other computers or saved in other windows.
@@ -1765,10 +1919,33 @@ async function activate(context) {
       .finally(() => { hordeLoad = undefined; panel?.refresh(); });
     return hordeLoad;
   }
+  const providerModelCache = new Map();
+  async function loadProviderModels(id = aiProvider(), force = false) {
+    const previous = providerModelCache.get(id);
+    if (!force && previous) return previous.promise || previous;
+    const current = { models: previous?.models || [], error: '', promise: undefined };
+    current.promise = (async () => {
+      let provider;
+      let key = '';
+      try {
+        provider = resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: 'any' });
+        key = await context.secrets.get(secretKey(id)) || '';
+        const models = await listProviderModels({ provider, apiKey: key, signal: AbortSignal.timeout(15000) });
+        return Object.assign(current, { models, error: '' , promise: undefined });
+      } catch (error) {
+        return Object.assign(current, { error: provider ? providerError(error, key, provider) : L('Could not resolve this provider', '\u65e0\u6cd5\u89e3\u6790\u8be5\u670d\u52a1\u5546', 'Anbieter konnte nicht aufgel\u00f6st werden'), promise: undefined });
+      } finally { providerModelCache.set(id, current); panel?.refresh(); }
+    })();
+    providerModelCache.set(id, current);
+    return current.promise;
+  }
   // Everything the sidebar renders. Values come from settings, so the panel and the Settings UI stay in sync.
   async function panelState() {
     const providerId = aiProvider();
     const preset = PROVIDERS[providerId];
+    const providerKey = preset ? await context.secrets.get(secretKey(providerId)) || '' : '';
+    if (preset && translationEngine() === 'ai' && (providerKey || preset.keyOptional)) loadProviderModels(providerId).catch(logNote);
+    const providerModels = providerModelCache.get(providerId) || { models: [], error: '' };
     const modelId = configuredModelId();
     if (translationEngine() === 'online' && onlineProvider() === 'aihorde' && !hordeModels.models.length && !hordeModels.error) {
       loadHordeModels();
@@ -1801,7 +1978,7 @@ async function activate(context) {
       translation: (entry.translation || '').replace(/\s+/g, ' ').slice(0, 120)
     }));
     return {
-      version, uiLanguage: uiLanguage(), staleBridge: staleOwner,
+      version, uiLanguage: uiLanguage(), newUser: !upgradedFromZero, staleBridge: staleOwner,
       problemBadgeEnabled: problemBadgeEnabled(),
       problems: recentProblems.length ? (() => {
         const unseen = recentProblems.filter(problem => !problem.seen);
@@ -1814,6 +1991,7 @@ async function activate(context) {
         };
       })() : null,
       releaseLine: releaseNoteActive && !context.globalState.get(RELEASE_LINE_DISMISSED),
+      releaseNotifications: config().get('notifications.releaseNotes', true),
       integration: { enabled: config().get('integration.enabled', false), status: patchStatus },
       targetLanguage: targetLanguage(),
       languages: Object.keys(LANGUAGES).map((code, index) => ({ code, label: languageLabels[index] || code })),
@@ -1832,8 +2010,9 @@ async function activate(context) {
         ...Object.entries(PROVIDERS).map(([id, item]) => ({ id, label: item.label }))],
       vscodeModels, modelId, modelAuthorized, benchmark,
       apiModel: config().get('ai.apiModel', ''), baseUrl: config().get('ai.baseUrl', ''),
+      apiModels: providerModels.models || [], apiModelsError: providerModels.error || '',
       providerDefaults: preset ? { model: preset.model, baseUrl: preset.baseUrl, keyUrl: preset.keyUrl || '', keyOptional: !!preset.keyOptional } : null,
-      hasKey: preset ? !!await context.secrets.get(secretKey(providerId)) : false,
+      hasKey: !!providerKey, keyHint: providerKey ? `\u2022\u2022\u2022\u2022${providerKey.slice(-4)}` : '',
       dictionary: { ...dictionaryState, path: config().get('dictionary.path', ''), owner: !!server },
       germanDictionary: { ...germanState, enabled: config().get('dictionary.german', true) },
       surfaces: runtimeSettings().surfaces,
@@ -1857,9 +2036,11 @@ async function activate(context) {
       panel.refresh();
     }
   }
-  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape))$/;
+  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|notifications\.releaseNotes|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape))$/;
   panel = new SettingsPanel(context, {
     state: panelState,
+    onMessage: () => prompts.dismiss('sidebar'),
+    visibilityChanged: visible => { if (!visible) prompts.dismiss('panel-hidden'); },
     update: async (key, value) => {
       if (!PANEL_KEYS.test(key)) throw new Error(`Unsupported setting: ${key}`);
       const choices = { 'translation.engine': ['ai', 'online', 'offline'], 'online.provider': Object.keys(ONLINE_PROVIDERS),
@@ -1869,6 +2050,12 @@ async function activate(context) {
         throw new Error(`Invalid value for ${key}`);
       }
       if (key === 'ai.provider') return switchProvider(value);
+      if (key === 'ai.apiModel' || key === 'ai.baseUrl') {
+        await config().update(key, value === '' || value === null ? undefined : value, vscode.ConfigurationTarget.Global);
+        await saveAiProfile(aiProvider());
+        providerModelCache.delete(aiProvider());
+        return;
+      }
       if (key.startsWith('dot.')) {
         const name = key.slice(4);
         let next;
@@ -1891,13 +2078,22 @@ async function activate(context) {
       return config().update(key, value === '' || value === null ? undefined : value, vscode.ConfigurationTarget.Global);
     },
     command: (id, ...args) => vscode.commands.executeCommand(id, ...args),
-    listModels: async () => {
-      const id = aiProvider();
-      return listProviderModels({
-        provider: resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: 'any' }),
-        apiKey: await context.secrets.get(secretKey(id)) || '', signal: AbortSignal.timeout(15000)
-      });
+    listModels: async () => (await loadProviderModels(aiProvider(), true)).models,
+    setKey: async (id, key) => {
+      if (!Object.hasOwn(PROVIDERS, id)) throw new Error(`Unknown AI provider: ${id}`);
+      const value = String(key || '').trim();
+      if (!value) return;
+      await context.secrets.store(secretKey(id), value);
+      providerModelCache.delete(id);
+      panel?.refresh();
     },
+    clearKey: async id => {
+      if (!Object.hasOwn(PROVIDERS, id)) throw new Error(`Unknown AI provider: ${id}`);
+      await context.secrets.delete(secretKey(id));
+      providerModelCache.delete(id);
+      panel?.refresh();
+    },
+    testProvider: () => testProviderConnection(aiProvider()),
     refreshOnlineModels: async () => {
       await loadHordeModels(true);
       if (hordeModels.error) throw new Error(hordeModels.error);
@@ -1931,6 +2127,8 @@ async function activate(context) {
     vscode.window.registerWebviewViewProvider(SettingsPanel.viewType, panel),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration(SECTION)) return;
+      if (['translation.engine', 'ai.provider', 'online.provider'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) prompts.dismiss('settings-changed');
+      if ((event.affectsConfiguration(`${SECTION}.ai.apiModel`) || event.affectsConfiguration(`${SECTION}.ai.baseUrl`))) saveAiProfile(aiProvider()).catch(logError);
       if (['translation.engine', 'online', 'targetLanguage'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) cancelOnline();
       if (event.affectsConfiguration(`${SECTION}.dictionary.path`)) reloadDictionary();
       if (event.affectsConfiguration(`${SECTION}.ai`) || event.affectsConfiguration(`${SECTION}.targetLanguage`)) aiCache.clear();

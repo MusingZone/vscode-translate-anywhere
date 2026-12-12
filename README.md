@@ -82,6 +82,7 @@ Click the **文A** icon in the Activity Bar. Everything is in one panel:
 - **Shortcuts & how to use**: record new shortcuts, **Try it on a sample page**, open Markdown as a preview by default. Click the red dot to change its size, color, border and shape, or use your own image.
 - **Translation** and **AI engine** (or **Online translation**): engine, target language, full-page mode, provider, public/community model and optional MyMemory contact email.
 - **Vocabulary** and **Offline dictionary**: saved entries with CSV export; dictionary status and a local file option.
+- **Update notices**: a bottom-right release notification can be dismissed with **Don't show again** and re-enabled from the bottom of this sidebar; the quiet inline version note remains available.
 
 Every option except Secret Storage values (API keys and the optional MyMemory contact email) and online-service permissions is an ordinary VS Code setting that syncs with Settings Sync. All settings and commands are listed on the extension's **Features** tab in VS Code.
 
@@ -91,8 +92,8 @@ Words found in the offline dictionary are always answered locally. Everything el
 
 | Engine | Text goes to | You need | Choose it when |
 | --- | --- | --- | --- |
-| **AI** *(default)* | A VS Code language model, or an AI provider you add a key for | GitHub Copilot or another VS Code model, or an API key | You want the best quality for sentences and pages. |
-| **Online** | AI Horde (free community AI), Google Translate (experimental) or MyMemory | No personal API key; allow the service once | You want hosted translation without using your VS Code/personal AI account. |
+| **AI** | A VS Code language model, or an AI provider you add a key for | GitHub Copilot or another VS Code model, or an API key | You want the best quality for sentences and pages. |
+| **Online** *(default for new users; existing settings and prior default behavior are preserved)* | AI Horde (free community AI), Google Translate (experimental) or MyMemory | No personal API key; allow the service once | You want hosted translation without using your VS Code/personal AI account. |
 | **Offline only** | Nowhere | Nothing | You only look up words, or must not send text anywhere. |
 
 <details>
@@ -100,13 +101,14 @@ Words found in the offline dictionary are always answered locally. Everything el
 
 **VS Code language models** (for example GitHub Copilot) need no key. Pick a model in the sidebar; the list matches the Chat model picker you use. The first translation asks for permission to use the model; if you dismissed that prompt, click **Allow access**. Until you pick a model, each request borrows a small, fast one and labels the result as temporary. **Test speed** times your models and marks those suited to translation as **Recommended**; requests to premium models count toward your Copilot premium-request quota.
 
-With multiple VS Code windows, translations use the focused window's model providers. Newer windows take over the authenticated shared bridge; if an older owner cannot hand over, the sidebar explains which window must be reloaded.
+With multiple VS Code windows, the authenticated bridge is focus-independent. If its owner exits, freezes or becomes an older build, another window uses the three-port owner ladder, verifies the candidate with an HMAC challenge, and takes over after the safety cooldown; the old owner steps down when it resumes.
 
 **API providers:** [OpenAI](https://platform.openai.com/api-keys), [Anthropic Claude](https://console.anthropic.com/settings/keys), [Google Gemini](https://aistudio.google.com/apikey), [DeepSeek](https://platform.deepseek.com/api_keys), [Alibaba Qwen](https://bailian.console.aliyun.com/?apiKey=1), [Moonshot Kimi](https://platform.moonshot.cn/console/api-keys), [Zhipu GLM](https://open.bigmodel.cn/usercenter/apikeys), [SiliconFlow](https://cloud.siliconflow.cn/account/ak), [OpenRouter](https://openrouter.ai/keys), [Groq](https://console.groq.com/keys), [Mistral AI](https://console.mistral.ai/api-keys), Ollama (local, no key) and **Custom** for any OpenAI-compatible endpoint (LM Studio, vLLM, a company gateway…).
 
-- Each provider has a lightweight default model; **Fetch list** loads the others, or type any model name.
-- **Base URL** overrides the endpoint for proxies and regional or self-hosted gateways; **Custom** requires it.
-- API keys are kept per provider in VS Code's encrypted [Secret Storage](https://code.visualstudio.com/api/references/vscode-api#SecretStorage), never in `settings.json`, and are not synced.
+- Set up everything inline in the sidebar: save or clear a password-style API key, show/hide it while editing, and see only a last-four masked hint after saving. Enter also saves. Keys are cleared from the webview immediately and remain only in VS Code's encrypted [Secret Storage](https://code.visualstudio.com/api/references/vscode-api#SecretStorage).
+- Each provider remembers its own model and base URL. Switching providers restores those values; **Reset to default** removes an override.
+- The sidebar fetches the provider's model catalog automatically at most once per provider per session (and on **Refresh**); you may still type any model ID. **Test connection** translates a tiny sample with a 15-second timeout and reports key, URL/model or network errors without echoing the key.
+- **Codex, Claude Code and other agent extensions cannot be selected here** unless they register a VS Code `vscode.lm` chat-language-model provider. Agent/chat-session registrations are not callable language-model providers. Direct HTTP keys and models exposed through `vscode.lm` (for example GitHub Copilot or an LM-provider extension) work.
 
 </details>
 
@@ -116,7 +118,7 @@ With multiple VS Code windows, translations use the focused window's model provi
 - **AI Horde (free community AI)** is best for short selections. It uses an anonymous public API and a live catalog of translation-suited models, with **Best available** as the simple default. Volunteer workers receive the text; queues may exceed the 60-second total timeout, and long-passage quality can vary. Do not use it for confidential text or source code. It does not use your personal model, Copilot quota or API key.
 - **Google Translate (experimental)** uses an unofficial endpoint that may stop working; corporate proxies often block it.
 - **MyMemory** is a documented anonymous API with 5,000 characters per day; an optional contact email, stored only in VS Code Secret Storage, raises its documented allowance to 50,000.
-- Each service needs a one-time local permission, which you can revoke. If AI mode finds no model, the extension offers to switch to online translation.
+- Each service needs one explicit local permission, which you can revoke. The popup and an inline paragraph now show **Allow & translate**; after that click, the original translation retries automatically and **Other engines?** opens the sidebar. Consent is shared across windows on the same machine.
 - Details, privacy and limits: [docs/ONLINE-TRANSLATION.md](docs/ONLINE-TRANSLATION.md).
 
 </details>
@@ -142,7 +144,9 @@ VS Code gives extensions no API to read selections or draw popups inside Chat, R
 - **Files changed:** `workbench.desktop.main.js` and `workbench.html`, the Agents window's `sessions.desktop.main.js` and `sessions.html` (where present), and the shared webview `index.html`. `product.json` is kept byte-for-byte pristine so old and new renderer windows can safely coexist. Integrated-browser translation uses VS Code's existing BrowserView/CDP service from the renderer and runs in a unique isolated world. The new integration never modifies `mainImpl.js` or `preload-browserView.js`; an upgrade restores any legacy patch in those files.
 - **Reversible:** originals are backed up byte for byte, patches are applied atomically, and files changed by anyone else are never overwritten. **Disable & Restore** makes the integration inactive immediately and restores the disk. Newly opened webviews/windows are pristine; an already-loaded renderer can wait until its Chat/Agent turn is idle before reloading to unload the inactive code. No full application exit is required for the current architecture.
 - **Sidebar resilience:** while integration is enabled, this extension's self-contained sidebar uses VS Code's worker-free webview mode. Other webviews (Markdown preview, Release Notes and other extensions) keep VS Code's own loading path and styles untouched.
-- **Survives updates:** after a VS Code update the integration is reapplied automatically. Reopen affected webviews for webview surfaces, or use a fresh/reloaded renderer for Chat and Settings. Integrated-browser pages are discovered by the renderer, including later navigations and frames; an affected page can normally be reloaded without restarting VS Code's main process.
+- **Last reload for UI-only changes:** 1.1 installs a stable loader and therefore needs one final renderer reload. Later renderer updates are downloaded from the authenticated local bridge, HMAC-signature checked, imported from a Blob URL and hot-swapped while the UI is idle; the embedded runtime remains as the fallback. If Blob import is blocked, the extension reports `hotSwap: false` and requests a reload only for that case. VS Code's own extension-host restart still follows its normal **Restart Extensions** mechanism.
+- **Automatic restart tip:** VS Code versions that expose `extensions.autoRestart` may enable it from the 1.1 notice; the extension never changes that setting silently. Otherwise set it manually if desired.
+- **Survives VS Code updates:** the stable stub is reapplied automatically after VS Code replaces its installation files. Integrated-browser pages are discovered by the renderer, including later navigations and frames.
 - **Administrator rights only when needed:** if you cannot write to the installation folder, each change asks once for confirmation (UAC, the macOS password dialog or polkit). No service or background elevated process is created.
 - **Uninstalling** restores the files in VS Code's uninstall hook. New windows/webviews use the originals; reload an affected existing window later when its work is idle. If enabling needed administrator confirmation, click **Disable & Restore** before uninstalling.
 

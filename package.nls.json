@@ -1,9 +1,9 @@
 {
   "command.authorizeOnline": "Allow Online Translation Service",
   "command.revokeOnline": "Revoke Online Translation Permission",
-  "config.translation.engine": "Engine for dictionary misses, paragraphs and pages. Existing installations keep AI. Offline dictionary hits remain local in every mode. Online translation requires separate local permission for each service. [Choose in the sidebar](command:translateAnywhere.openSidebar).",
+  "config.translation.engine": "Engine for dictionary misses, paragraphs and pages. New installs start with Online (Google); existing installations keep AI. Existing installations keep AI. Offline dictionary hits remain local in every mode. Online translation requires separate local permission for each service. [Choose in the sidebar](command:translateAnywhere.openSidebar).",
   "config.engine.ai": "Use your existing VS Code model or AI API.",
-  "config.engine.online": "Use a free public online translation service without a personal API key (separate permission required).",
+  "config.engine.online": "Use free Google Translate by default after an inline permission step.",
   "config.engine.offline": "Only local dictionary lookups; no online or AI translations.",
   "config.online.provider": "AI Horde is best for short selections. Its volunteer workers receive the text; queues may exceed the 60-second total timeout, and long-passage quality can vary. Do not send confidential text or code. Google uses an unofficial experimental endpoint that may be unavailable, blocked or rate-limited. MyMemory has a documented anonymous API at 5,000 characters/day, or 50,000/day with an optional contact email, and may retain or share segments. If a service fails, another is not tried automatically.",
   "config.online.modelId": "Model used by the free AI Horde online service. Empty = AI Horde chooses among the top five translation-suited models that are currently online. Choose and refresh the list in the sidebar.",
@@ -74,5 +74,6 @@
   "command.openMarkdownAsText": "Open Markdown Files as Text by Default",
   "command.openSurfaceSettings": "Choose Where to Translate",
   "command.openSidebar": "Open the Sidebar",
-  "config.feedback.problemBadge": "Show a sidebar/activity-bar badge and open Feedback automatically when Translate Anywhere records a new extension problem. Turning it off keeps problems available passively in Feedback and makes no automatic network request."
+  "config.feedback.problemBadge": "Show a sidebar/activity-bar badge and open Feedback automatically when Translate Anywhere records a new extension problem. Turning it off keeps problems available passively in Feedback and makes no automatic network request.",
+  "config.notifications.releaseNotes": "Show one bottom-right notification for feature releases. Turning it off keeps the quieter release note in the Translate Anywhere sidebar, and you can turn notifications back on there."
 }

@@ -2,7 +2,7 @@
   "name": "vscode-translate-anywhere",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "MusingZone",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -227,15 +227,15 @@
       "properties": {
         "translateAnywhere.translation.engine": {
           "type": "string",
-          "default": "ai",
+          "default": "online",
           "enum": [
-            "ai",
             "online",
+            "ai",
             "offline"
           ],
           "enumDescriptions": [
-            "%config.engine.ai%",
             "%config.engine.online%",
+            "%config.engine.ai%",
             "%config.engine.offline%"
           ],
           "scope": "application",
@@ -524,6 +524,13 @@
           "order": 7.5,
           "markdownDescription": "%config.feedback.problemBadge%"
         },
+        "translateAnywhere.notifications.releaseNotes": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "order": 7.6,
+          "markdownDescription": "%config.notifications.releaseNotes%"
+        },
         "translateAnywhere.ai.provider": {
           "type": "string",
           "default": "vscode",
@@ -543,6 +550,7 @@
             "groq",
             "mistral",
             "ollama",
+            "lmstudio",
             "custom"
           ],
           "enumItemLabels": [
@@ -559,6 +567,7 @@
             "Groq",
             "Mistral AI",
             "Ollama (local)",
+            "LM Studio (local)",
             "Custom (OpenAI-compatible)"
           ],
           "markdownDescription": "%config.ai.provider%"

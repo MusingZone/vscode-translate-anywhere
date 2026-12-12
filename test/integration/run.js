@@ -56,7 +56,29 @@ function maintenance(appRoot, executable, stateFolder, mode, { sudo = false } = 
   return result;
 }
 
+async function findPortLadder() {
+  for (;;) {
+    const net = require('node:net');
+    const probe = net.createServer();
+    await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen(0, '127.0.0.1', resolve); });
+    const base = probe.address().port;
+    await new Promise(resolve => probe.close(resolve));
+    const others = [];
+    try {
+      for (const port of [base + 1, base + 2]) {
+        const server = net.createServer();
+        await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
+        others.push(server);
+      }
+      for (const server of others) await new Promise(resolve => server.close(resolve));
+      return base;
+    } catch { for (const server of others) await new Promise(resolve => server.close(resolve)); }
+  }
+}
 async function main() {
+  const testPort = Number(process.env.TRANSLATE_ANYWHERE_PORT) || await findPortLadder();
+  const debugPort = testPort + 100;
+  console.log(`Isolated bridge ladder base: ${testPort}; renderer CDP port: ${debugPort}`);
   const executable = process.env.IMT_VSCODE_EXECUTABLE || await downloadAndUnzipVSCode({ version: 'stable', cachePath: process.env.IMT_VSCODE_CACHE || path.join(__dirname, '.vscode-test') });
   const appRoot = appRootFor(executable);
   const files = pathsFor(appRoot);
@@ -71,10 +93,12 @@ async function main() {
 
   // 1. Direct patch on the real files.
   const state = path.join(temp, 'state');
-  const config = { endpoint: 'http://127.0.0.1:17865', token: 'integration', version: 'test' };
+  const config = { endpoint: `http://127.0.0.1:${testPort}`, token: 'integration', version: 'test' };
   assert.equal(applyPatch(appRoot, state, ui.toString(), config).changed, true);
   assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('__imtFreshChecksums'), 'integrity-check hook not applied');
+  assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('installRuntimeStub'), 'stable runtime loader not applied');
   assert.ok(fs.readFileSync(files.webview, 'utf8').includes("searchParams.set('disableServiceWorker', 'true');"), 'sidebar worker-free option not applied');
+  assert.ok(fs.readFileSync(files.webview, 'utf8').includes("script-src blob: "), 'webview Blob runtime CSP not applied');
   assert.equal(sha(files.browserMain), pristine.browserMain, 'main process must remain pristine');
   assert.equal(sha(files.browserPreload), pristine.browserPreload, 'BrowserView preload must remain pristine');
   assert.equal(sha(files.product), pristine.product, 'product.json must remain pristine after direct apply');
@@ -133,16 +157,30 @@ async function main() {
     vscodeExecutablePath: codeExecutableFor(appRoot, executable),
     extensionDevelopmentPath: devRoot,
     extensionTestsPath: path.join(devRoot, 'test', 'integration', 'suite.js'),
-    extensionTestsEnv: { TRANSLATE_ANYWHERE_PORT: process.env.TRANSLATE_ANYWHERE_PORT || '17865', IMT_STAGE: stage, IMT_USER_DATA: userData, IMT_APP_ROOT: appRoot, IMT_PRISTINE: JSON.stringify(pristine),
+    extensionTestsEnv: { TRANSLATE_ANYWHERE_PORT: String(testPort), IMT_STAGE: stage, IMT_DEBUG_PORT: String(debugPort), TRANSLATE_ANYWHERE_TEST_RUNTIME_SUFFIX: '\n// isolated hot-swap marker', IMT_USER_DATA: userData, IMT_APP_ROOT: appRoot, IMT_PRISTINE: JSON.stringify(pristine),
       ...(process.platform === 'darwin' ? {} : { USERPROFILE: home, HOME: home }) },
-    launchArgs: [workspace, '--user-data-dir', userData, '--shared-data-dir', sharedData, '--extensions-dir', path.join(temp, 'extensions')]
+    launchArgs: [workspace, '--remote-debugging-port', String(debugPort), '--user-data-dir', userData, '--shared-data-dir', sharedData, '--extensions-dir', path.join(temp, 'extensions')]
   });
   try {
     await launch('integrate');
     console.log('3a. extension integrated on startup: ok');
+    const stateFolder = path.join(userData, 'User', 'globalStorage', 'musingzone.vscode-translate-anywhere');
+    const ownerFile = path.join(stateFolder, 'bridge-owner.json');
+    try { fs.unlinkSync(ownerFile); } catch {}
+    const frozen = require('node:http').createServer((_req, _res) => {});
+    const sockets = new Set();
+    frozen.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+    await new Promise((resolve, reject) => { frozen.once('error', reject); frozen.listen(testPort, '127.0.0.1', resolve); });
+    try {
+      await launch('takeover');
+      console.log('3b. isolated VS Code took over from a frozen primary owner: ok');
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => frozen.close(resolve));
+    }
     await launch('patched-restart');
     assertPristine();
-    console.log('3b. relaunch on the patched build, then disable/restore: ok');
+    console.log('3c. relaunch on the patched build, Blob hot swap, then disable/restore: ok');
   } finally {
     // Leave a reusable VS Code build behind even when a stage fails.
     try { restorePatch(appRoot, path.join(userData, 'User', 'globalStorage', 'musingzone.vscode-translate-anywhere')); } catch {}

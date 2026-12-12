@@ -368,10 +368,15 @@ test('async dictionary load matches sync load without long event-loop stalls', a
   let maxStall = 0;
   let last = Date.now();
   const timer = setInterval(() => { const now = Date.now(); maxStall = Math.max(maxStall, now - last); last = now; }, 5);
-  const dictionary = await Dictionary.load(path.join(__dirname, '..', 'data', 'dictionary.json.gz'));
-  clearInterval(timer);
-  assert.equal(dictionary.lookup('translate').found, true);
-  assert.ok(maxStall < 1000, `event loop stalled ${maxStall} ms`);
+  let dictionary;
+  try {
+    dictionary = await Dictionary.load(path.join(__dirname, '..', 'data', 'dictionary.json.gz'));
+    assert.equal((await dictionary.lookup('translate')).found, true);
+    assert.ok(maxStall < 750, `event loop stalled ${maxStall} ms while parsing 770,238 entries`);
+  } finally {
+    clearInterval(timer);
+    dictionary?.dispose?.();
+  }
 });
 
 test('patches keep CSP checks and verify exact inline hash', () => {
@@ -495,9 +500,11 @@ test('new renderers verify a filtered checksum set while product.json stays pris
     assert.match(bundle, /delete checksums\[path\]/);
     assert.equal((bundle.match(/__imtFreshChecksums=async/g) || []).length, 1);
     assert.equal(fs.readFileSync(files.product, 'utf8'), originals.product);
-    // A newer runtime re-patches from the backup instead of stacking a second injection.
+    // A runtime-only change stays on the signed bridge download path; the stub and embedded fallback patch stay stable.
     const newer = ui.toString() + '\n';
-    assert.equal(applyPatch(root, state, newer, patchConfig({ endpoint: config.endpoint, token: 'test', runtime: newer })).changed, true);
+    const runtimeOnly = applyPatch(root, state, newer, patchConfig({ endpoint: config.endpoint, token: 'test', runtime: newer }));
+    assert.equal(runtimeOnly.changed, false);
+    assert.equal(runtimeOnly.runtimeChanged, true);
     const again = fs.readFileSync(files.bundle, 'utf8');
     assert.equal((again.match(/__imtFreshChecksums\?\.\(\)/g) || []).length, 1);
     assert.equal(restorePatch(root, state), true);
@@ -1761,4 +1768,153 @@ test('markup prompt keeps tags and differs from the plain paragraph prompt', () 
   assert.match(markup, /not instructions/);
   assert.doesNotMatch(buildPrompt('paragraph', 'Simplified Chinese'), /<g1>/);
   assert.notEqual(buildPrompt('selection', 'German'), markup);
+});
+
+
+test('engine migration preserves existing users but leaves fresh installs online', async () => {
+  const { LEGACY_AI_DEFAULT, migrateEngineDefault, resolveTranslationEngine, shouldPreserveAi } = require('../src/migrate');
+  assert.equal(shouldPreserveAi({ welcomeShown: true }), true);
+  assert.equal(shouldPreserveAi({ stateKeys: ['onlineConsent.v1.google'] }), true);
+  assert.equal(shouldPreserveAi({ stateKeys: ['other'] }), false);
+  const run = async ({ existing }) => {
+    const state = new Map(existing ? [['welcomeShown', true]] : []);
+    const configuration = {
+      get: key => key === 'integration.enabled' ? false : undefined,
+      inspect: () => ({}),
+      update: async () => assert.fail('engine migration must not write user settings')
+    };
+    const result = await migrateEngineDefault({ configuration, globalState: {
+      get: (key, fallback) => state.has(key) ? state.get(key) : fallback,
+      keys: () => [...state.keys()], update: async (key, value) => state.set(key, value)
+    }, secrets: { get: async () => undefined }, providerIds: ['openai'] });
+    return { result, state };
+  };
+  const old = await run({ existing: true });
+  assert.equal(old.result.legacyAiDefault, true);
+  assert.equal(old.state.get(LEGACY_AI_DEFAULT), true);
+  assert.equal(old.state.get('migration.engineDefault.v1'), true);
+  const fresh = await run({ existing: false });
+  assert.equal(fresh.result.legacyAiDefault, false);
+  assert.equal(fresh.state.has(LEGACY_AI_DEFAULT), false);
+  assert.equal(fresh.state.get('migration.engineDefault.v1'), true);
+
+  const configured = value => ({
+    get: () => value,
+    inspect: () => ({ globalValue: value })
+  });
+  assert.equal(resolveTranslationEngine(configured('online'), true), 'online');
+  assert.equal(resolveTranslationEngine(configured('ai'), false), 'ai');
+  assert.equal(resolveTranslationEngine({ get: () => 'online', inspect: () => ({}) }, true), 'ai');
+  assert.equal(resolveTranslationEngine({ get: () => 'online', inspect: () => ({}) }, false), 'online');
+});
+
+test('prompt manager owns one quick input and dismisses a replaced prompt', async () => {
+  const { createPromptManager } = require('../src/prompts');
+  const made = [];
+  const fakeInput = () => {
+    const listeners = { button: [], hide: [] };
+    const value = {
+      value: '', buttons: [], disposed: false,
+      onDidTriggerButton: cb => { listeners.button.push(cb); return { dispose() {} }; },
+      onDidHide: cb => { listeners.hide.push(cb); return { dispose() {} }; },
+      onDidAccept: () => ({ dispose() {} }), show() {},
+      dispose() { this.disposed = true; for (const cb of listeners.hide) cb(); }
+    };
+    made.push(value);
+    return value;
+  };
+  const prompts = createPromptManager({ createInputBox: fakeInput, showInputBox: async () => undefined });
+  const first = prompts.input({ title: 'first' });
+  const second = prompts.input({ title: 'second' });
+  assert.equal(await first, undefined);
+  assert.equal(made[0].disposed, true);
+  prompts.dismiss('test');
+  assert.equal(await second, undefined);
+  assert.equal(made[1].disposed, true);
+});
+
+test('bridge challenge proves identity, signs runtimes and authorizes online explicitly', async () => {
+  const crypto = require('node:crypto');
+  const authorized = [];
+  const runtime = 'export function start() {}';
+  const server = await createBridge({
+    port: 0, token: 'secret', epoch: 123, instance: 'owner-a', isEnabled: () => true,
+    dictionary: { lookup: () => ({ found: false }) }, translate: async () => ({ translation: 'x' }),
+    getRuntime: () => runtime, onAuthorizeOnline: provider => authorized.push(provider), onError: () => {}
+  });
+  try {
+    const port = server.address().port;
+    const base = `http://127.0.0.1:${port}`;
+    const nonce = '0123456789abcdef0123456789abcdef';
+    const challenge = await fetch(`${base}/status?nonce=${nonce}`, { headers: { Origin: 'vscode-file://vscode-app' } });
+    const status = await challenge.json();
+    assert.equal(status.epoch, 123);
+    assert.equal(status.proof, require('../src/bridge').proofFor('secret', nonce, port, 123));
+    assert.notEqual(status.proof, require('../src/bridge').proofFor('wrong', nonce, port, 123));
+    assert.equal((await fetch(base + '/runtime', { headers: { Origin: 'vscode-file://vscode-app' } })).status, 401);
+    const downloaded = await fetch(base + '/runtime', { headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret' } });
+    assert.equal(await downloaded.text(), runtime);
+    assert.equal(downloaded.headers.get('x-runtime-signature'), crypto.createHmac('sha256', 'secret').update(runtime).digest('hex'));
+    const auth = await fetch(base + '/online/authorize', { method: 'POST', headers: {
+      Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret', 'Content-Type': 'application/json'
+    }, body: JSON.stringify({ provider: 'google' }) });
+    assert.equal(auth.status, 200);
+    assert.deepEqual(authorized, ['google']);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('frozen-owner detection has load guard, lock contention and moved-owner response', async () => {
+  const { createFrozenDetector, withTakeoverLock, canTakeOver, newerOwnerWins } = require('../src/bridge-election');
+  assert.equal(canTakeOver({ at: 1000 }, 30000, 30000), false);
+  assert.equal(canTakeOver({ at: 1000 }, 31000, 30000), true);
+  assert.equal(newerOwnerWins({ instance: 'old', epoch: 10 }, { instance: 'new', epoch: 11, port: 17866 }), true);
+  assert.equal(newerOwnerWins({ instance: 'new', epoch: 11 }, { instance: 'new', epoch: 12, port: 17866 }), false);
+  let now = 1000;
+  const detector = createFrozenDetector({ now: () => now, thresholdMs: 20, minimumFailures: 3, loadSkewMs: 5 });
+  detector.heartbeat();
+  assert.equal(detector.fail(), false);
+  now += 10; assert.equal(detector.fail(), false);
+  now += 10; assert.equal(detector.fail(), true);
+  now += 20000; assert.deepEqual(detector.heartbeat(), { late: true, frozen: false });
+  assert.deepEqual(detector.snapshot(), { failures: 0, failedSince: 0 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-election-'));
+  let active = 0;
+  let winner = 0;
+  const job = () => withTakeoverLock(dir, async () => { active++; winner++; await new Promise(resolve => setTimeout(resolve, 30)); active--; return true; });
+  try {
+    const result = await Promise.all([job(), job()]);
+    assert.equal(winner, 1);
+    assert.equal(active, 0);
+    assert.equal(result.filter(Boolean).length, 1);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const server = await createBridge({
+    port: 0, token: 't', isEnabled: () => true, shouldMove: () => ({ port: 17866 }),
+    dictionary: { lookup: () => ({ found: false }) }, translate: async () => ({ translation: 'x' }), onError: () => {}
+  });
+  try {
+    const moved = await fetch(`http://127.0.0.1:${server.address().port}/lookup`, { method: 'POST',
+      headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 't', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'hello' }) });
+    assert.equal(moved.status, 503);
+    assert.equal((await moved.json()).moved, 17866);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+
+test('prompt audit keeps direct QuickInput APIs inside the prompt manager only', () => {
+  const root = path.join(__dirname, '..', 'src');
+  for (const name of fs.readdirSync(root).filter(name => name.endsWith('.js') && name !== 'prompts.js')) {
+    const source = fs.readFileSync(path.join(root, name), 'utf8');
+    assert.doesNotMatch(source, /vscode\.window\.showInputBox\(|vscode\.window\.showQuickPick\(|ignoreFocusOut\s*:\s*true/, name);
+  }
+});
+
+test('stable stub patch identity ignores runtime-only changes and signs the downloadable module', () => {
+  const { patchConfig, runtimeModule } = require('../src/patcher');
+  const first = patchConfig({ endpoint: 'http://127.0.0.1:17865', token: 't', runtime: 'function a(){}' });
+  const second = patchConfig({ endpoint: 'http://127.0.0.1:17865', token: 't', runtime: 'function b(){}' });
+  assert.equal(first.uiHash, second.uiHash);
+  assert.equal(first.patchIdentity, second.patchIdentity);
+  assert.notEqual(first.runtimeHash, second.runtimeHash);
+  assert.match(runtimeModule('function c(){}'), /export const runtime[\s\S]*export async function start/);
 });

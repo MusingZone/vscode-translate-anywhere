@@ -6,7 +6,6 @@
 // Usage: node tools/package.js [--lite-only|--offline-only] [--target win32-x64] [-- extra vsce args]
 'use strict';
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { auditRepository } = require('./privacy-audit');
@@ -30,7 +29,10 @@ for (const rule of DICTIONARY_RULES) {
     throw new Error(`${rule} is missing; run "py -3 tools/build.py" / "py -3 tools/build-de.py" first.`);
   }
 }
-const offlineIgnore = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ta-pack-')), '.vscodeignore');
+fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+const packageTemp = path.join(root, 'dist', `.package-${process.pid}`);
+fs.mkdirSync(packageTemp, { recursive: true });
+const offlineIgnore = path.join(packageTemp, '.vscodeignore');
 fs.writeFileSync(offlineIgnore, ignore.split(/\r?\n/).filter(line => !DICTIONARY_RULES.includes(line)).join('\n'));
 
 // Prefer a local @vscode/vsce, then npx.
@@ -53,6 +55,6 @@ try {
     }
   }
 } finally {
-  fs.rmSync(path.dirname(offlineIgnore), { recursive: true, force: true });
+  fs.rmSync(packageTemp, { recursive: true, force: true });
 }
 auditRepository(root);

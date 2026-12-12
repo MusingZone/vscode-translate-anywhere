@@ -1,6 +1,8 @@
 'use strict';
 const fs = require('node:fs');
+const path = require('node:path');
 const zlib = require('node:zlib');
+const { Worker } = require('node:worker_threads');
 
 const UMLAUTS = { ä: 'a', ö: 'o', ü: 'u' };
 
@@ -44,12 +46,10 @@ class Dictionary {
   }
 
   // Off-thread read/decompress so the bridge stays responsive to other windows during startup.
-  static async load(file, language = 'en') {
-    const compressed = await fs.promises.readFile(file);
-    const raw = await new Promise((resolve, reject) =>
-      zlib.gunzip(compressed, (error, data) => error ? reject(error) : resolve(data)));
-    await new Promise(resolve => setImmediate(resolve));
-    return new Dictionary(file, JSON.parse(raw.toString('utf8')), language);
+  static async load(file, language = 'en', { signal } = {}) {
+    const dictionary = new WorkerDictionary(file, language, signal);
+    await dictionary.ready;
+    return dictionary;
   }
 
   lookup(text) {
@@ -86,4 +86,93 @@ class Dictionary {
   }
 }
 
-module.exports = { Dictionary, germanCandidates };
+class WorkerDictionary {
+  constructor(file, language, signal) {
+    this.entryCount = 0;
+    this.pending = new Map();
+    this.nextId = 0;
+    this.disposed = false;
+    this.failure = undefined;
+    this.signal = signal;
+    this.worker = new Worker(path.join(__dirname, 'dictionary-worker.js'), {
+      workerData: { file, language }
+    });
+    this.ready = new Promise((resolve, reject) => {
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+    this.worker.on('message', message => this.receive(message));
+    this.worker.on('error', error => this.fail(error));
+    this.worker.on('exit', code => {
+      if (!this.disposed) this.fail(new Error(`Dictionary worker exited unexpectedly with code ${code}.`));
+    });
+    this.abort = () => {
+      const error = new Error('Dictionary load was cancelled.');
+      error.name = 'AbortError';
+      error.code = 'ABORT_ERR';
+      error.expected = true;
+      this.dispose(error);
+    };
+    if (signal) {
+      signal.addEventListener('abort', this.abort, { once: true });
+      if (signal.aborted) this.abort();
+    }
+  }
+
+  receive(message) {
+    if (this.disposed) return;
+    if (message.type === 'ready') {
+      this.entryCount = Number(message.entries) || 0;
+      this.resolveReady(this);
+      return;
+    }
+    if (message.id === undefined) {
+      if (message.type === 'error') this.fail(new Error(message.message || 'Dictionary worker failed.'));
+      return;
+    }
+    const pending = this.pending.get(message.id);
+    if (!pending) return;
+    this.pending.delete(message.id);
+    if (message.type === 'error') pending.reject(new Error(message.message || 'Dictionary lookup failed.'));
+    else pending.resolve(message.result);
+  }
+
+  fail(error) {
+    if (this.disposed && this.failure) return;
+    this.failure = error;
+    this.rejectReady?.(error);
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+  }
+
+  request(type, data = {}) {
+    if (this.disposed || this.failure) {
+      return Promise.reject(this.failure || new Error('Dictionary worker is closed.'));
+    }
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      try { this.worker.postMessage({ id, type, ...data }); }
+      catch (error) {
+        this.pending.delete(id);
+        reject(error);
+      }
+    });
+  }
+
+  lookup(text) { return this.request('lookup', { text }); }
+  sample() { return this.request('sample'); }
+
+  dispose(error) {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.failure = error || new Error('Dictionary worker is closed.');
+    this.rejectReady?.(this.failure);
+    for (const pending of this.pending.values()) pending.reject(this.failure);
+    this.pending.clear();
+    this.signal?.removeEventListener('abort', this.abort);
+    this.worker.terminate().catch(() => {});
+  }
+}
+
+module.exports = { Dictionary, WorkerDictionary, germanCandidates };

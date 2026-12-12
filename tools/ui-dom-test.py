@@ -5,6 +5,8 @@ Usage: py -3.13 tools/ui-dom-test.py
 """
 import json
 import re
+import hashlib
+import hmac
 import time
 import subprocess
 from pathlib import Path
@@ -2807,6 +2809,155 @@ def focused_pane_remediation_test(browser, handle, ui, status, only=None):
     return "ok"
 
 
+
+def consent_card_test(browser, ui):
+    page = browser.new_page(viewport={"width": 800, "height": 600})
+    authorized = False
+    routes = []
+    def handle(route):
+        nonlocal authorized
+        req = route.request
+        path = new_path = req.url[len(ORIGIN):].split("?", 1)[0]
+        routes.append((path, req.headers.get("x-immersive-token")))
+        if path == "/consent":
+            return route.fulfill(status=200, content_type="text/html", body=PAGE)
+        if path == "/status":
+            data = {"enabled": True, "settings": {"uiLanguage": "en", "targetLanguage": "zh-CN", "translationEngine": "online",
+                "onlineProvider": "google", "onlineAuthorized": authorized, "surfaces": {"markdownPreview": True}}}
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+        if path == "/lookup":
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"found": False}))
+        if path == "/online/authorize":
+            authorized = True
+            return route.fulfill(status=200, content_type="application/json", body="{}")
+        if path == "/ai" and not authorized:
+            return route.fulfill(status=403, content_type="application/json", body=json.dumps({"error": "permission", "code": "CONSENT_REQUIRED", "provider": "google"}))
+        if path == "/ai":
+            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"translation": "Allowed", "source": "Google"}))
+        return route.fulfill(status=200, content_type="application/json", body="{}")
+    page.route(ORIGIN + "/**", handle)
+    page.goto(ORIGIN + "/consent")
+    page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': ORIGIN, 'token': 'token'})});")
+    page.wait_for_timeout(150)
+    select_text(page, "p2")
+    page.locator(".imt-dot").hover()
+    card = page.locator(".imt-consent:not([hidden])")
+    card.wait_for(state="visible")
+    assert "Google" in card.inner_text() and card.get_by_role("link", name="Other engines")
+    card.get_by_role("button", name="Allow & translate").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'Allowed'")
+    assert any(path == "/online/authorize" and token == "token" for path, token in routes)
+    page.close()
+    return "keyboard-accessible Google consent card authorizes and retries in place"
+
+
+def failover_proof_test(browser, ui):
+    page = browser.new_page(viewport={"width": 800, "height": 600})
+    seen = []
+    token = "shared-secret"
+    def cors(route):
+        headers = {"access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type,X-Immersive-Token"}
+        route.fulfill(status=204, headers=headers, body="")
+    def handle(route):
+        req = route.request
+        url = __import__("urllib.parse").parse.urlparse(req.url)
+        port = url.port or 80
+        path = url.path
+        if req.method == "OPTIONS": return cors(route)
+        seen.append((port, path, req.headers.get("x-immersive-token")))
+        headers = {"content-type": "application/json", "access-control-allow-origin": "*"}
+        if path == "/page": return route.fulfill(status=200, content_type="text/html", body=PAGE)
+        if path == "/status" and url.query:
+            nonce = __import__("urllib.parse").parse.parse_qs(url.query)["nonce"][0]
+            if port == 17865: return route.abort("connectionfailed")
+            epoch = 20 if port == 17866 else 10
+            proof = hmac.new(token.encode(), f"{nonce}{port}{epoch}".encode(), hashlib.sha256).hexdigest()
+            if port == 17867: proof = "0" * 64
+            return route.fulfill(status=200, headers=headers, body=json.dumps({"epoch": epoch, "proof": proof}))
+        if port == 17865 and path == "/lookup":
+            return route.fulfill(status=503, headers=headers, body=json.dumps({"moved": 17867, "error": "Bridge ownership moved"}))
+        if port == 17865:
+            return route.abort("connectionfailed") if url.query else route.fulfill(status=500, headers=headers, body=json.dumps({"error": "dead"}))
+        if path == "/status":
+            return route.fulfill(status=200, headers=headers, body=json.dumps({"enabled": True, "settings": {"uiLanguage": "en", "targetLanguage": "zh-CN", "translationEngine": "offline", "surfaces": {"markdownPreview": True}}}))
+        if path == "/lookup": return route.fulfill(status=200, headers=headers, body=json.dumps({"found": True, "translation": "new owner", "source": "test"}))
+        return route.fulfill(status=200, headers=headers, body="{}")
+    page.route("**/*", handle)
+    page.goto("http://127.0.0.1:17865/page")
+    endpoints = ["http://127.0.0.1:17865", "http://127.0.0.1:17866", "http://127.0.0.1:17867"]
+    page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': endpoints[0], 'endpoints': endpoints, 'token': token})});")
+    page.wait_for_timeout(50)
+    select_text(page, "p1", 0, 7)
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'new owner'", timeout=8000)
+    assert not any(port == 17867 and path != "/status" and supplied for port, path, supplied in seen), seen
+    assert any(port == 17866 and path == "/lookup" and supplied == token for port, path, supplied in seen), seen
+    page.close()
+    return "renderer selects the newest verified endpoint and never sends a token to a wrong-proof squatter"
+
+def runtime_hot_swap_test(browser):
+    stub = (ROOT / "src" / "stub.js").read_text(encoding="utf-8")
+    stub = stub[:stub.rindex("module.exports")]
+    # Obtain only the serialized installRuntimeStub function declaration.
+    stub = stub[stub.index("function installRuntimeStub"):]
+    token = "runtime-secret"
+    runtime = "export async function start(config, host) { window.newStarts=(window.newStarts||0)+1; const n=document.createElement('div'); n.id='new-runtime'; document.body.append(n); const click=()=>window.newClicks=(window.newClicks||0)+1; window.addEventListener('click',click); return { dispose(){ n.remove(); window.removeEventListener('click',click); } }; }"
+    runtime_hash = hashlib.sha256(runtime.encode()).hexdigest()
+    runtime_sig = hmac.new(token.encode(), runtime.encode(), hashlib.sha256).hexdigest()
+    epoch = 7
+    broken_runtime = "export async function start() { const n=document.createElement('div'); n.id='broken-runtime'; document.body.append(n); throw new Error('start failed'); }"
+    broken_hash = hashlib.sha256(broken_runtime.encode()).hexdigest()
+    broken_sig = hmac.new(token.encode(), broken_runtime.encode(), hashlib.sha256).hexdigest()
+    def check(signature_good=True, start_broken=False):
+        page = browser.new_page()
+        served = broken_runtime if start_broken else runtime
+        served_hash = broken_hash if start_broken else runtime_hash
+        served_sig = broken_sig if start_broken else runtime_sig
+        def handle(route):
+            req = route.request
+            url = __import__("urllib.parse").parse.urlparse(req.url)
+            if url.path == "/": return route.fulfill(status=200, content_type="text/html", body="<html><body></body></html>")
+            headers = {"access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "Content-Type,X-Immersive-Token,X-Runtime-Signature"}
+            if req.method == "OPTIONS": return route.fulfill(status=204, headers=headers, body="")
+            if url.path == "/status":
+                nonce = __import__("urllib.parse").parse.parse_qs(url.query)["nonce"][0]
+                proof = hmac.new(token.encode(), f"{nonce}8000{epoch}".encode(), hashlib.sha256).hexdigest()
+                return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body=json.dumps({"epoch": epoch, "runtimeHash": "new-hash", "proof": proof}))
+            if url.path == "/runtime/meta": return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body=json.dumps({"hash": served_hash, "size": len(served)}))
+            if url.path == "/runtime": return route.fulfill(status=200, headers=headers | {"content-type": "text/javascript", "x-runtime-signature": served_sig if signature_good else "0" * 64}, body=served)
+            if url.path == "/runtime/status": return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body="{}")
+            return route.fulfill(status=404, headers=headers, body="{}")
+        page.route("http://127.0.0.1:8000/**", handle)
+        page.goto("http://127.0.0.1:8000/")
+        embedded = """(config, transport, host) => {
+          const n=document.createElement('div'); n.id='old-runtime'; document.body.append(n); window.oldClicks=window.oldClicks||0;
+          const click=()=>window.oldClicks++; window.addEventListener('click',click);
+          return {dispose(){n.remove();window.removeEventListener('click',click)}};
+        }"""
+        config = {"endpoint": "http://127.0.0.1:8000", "endpoints": ["http://127.0.0.1:8000"], "token": token, "embeddedHash": "old-hash"}
+        page.add_script_tag(content=f"{stub}\ninstallRuntimeStub({json.dumps(config)},{embedded});")
+        page.wait_for_timeout(500)
+        return page
+    good = check(True)
+    good.wait_for_function("document.getElementById('new-runtime') && !document.getElementById('old-runtime')")
+    good.evaluate("document.body.click()")
+    assert good.evaluate("window.oldClicks") == 0 and good.evaluate("window.newClicks") == 1
+    good.close()
+    bad = check(False)
+    bad.wait_for_timeout(500)
+    assert bad.locator("#old-runtime").count() == 1 and bad.locator("#new-runtime").count() == 0
+    bad.close()
+    broken = check(True, True)
+    broken.wait_for_timeout(500)
+    broken.locator("#old-runtime").wait_for(state="attached")
+    assert broken.locator("#old-runtime").count() == 1 and broken.locator("#new-runtime").count() == 0
+    broken.evaluate("document.body.click()")
+    assert broken.evaluate("window.oldClicks") == 1
+    broken.close()
+    return "blob-import hot swap disposes old listeners; bad signatures and broken starts preserve the active fallback"
+
+
 def main():
     ui = (ROOT / "src" / "ui.js").read_text(encoding="utf-8")
     ui = ui[:ui.rindex("if (typeof module")]  # production injects immersiveUI.toString() only
@@ -3090,6 +3241,9 @@ def main():
         results["browser_bridge_timeout_warning"] = browser_bridge_timeout_warning_test(browser, ui)
         results["browser_relay_replacement"] = browser_relay_replacement_test(browser, ui)
         results["background_page_session"] = background_page_session_test(browser, ui)
+        results["online_consent_card"] = consent_card_test(browser, ui)
+        results["renderer_failover_proof"] = failover_proof_test(browser, ui)
+        results["runtime_hot_swap"] = runtime_hot_swap_test(browser)
         results["release_notes"] = release_notes_test(browser, handle, ui, status)
         results["customization_and_surfaces"] = customization_and_surfaces_test(browser, handle, ui, status)
         results["focused_pane_isolation"] = focused_pane_isolation_test(browser, handle, ui, status)

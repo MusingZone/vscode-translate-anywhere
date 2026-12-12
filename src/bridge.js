@@ -1,59 +1,65 @@
 'use strict';
 const http = require('node:http');
-const { timingSafeEqual } = require('node:crypto');
+const crypto = require('node:crypto');
+const { timingSafeEqual } = crypto;
 const { ONLINE_PROVIDERS } = require('./online');
 const { AREAS, ERROR_CODES, sanitizeErrorDetail } = require('./feedback');
 
-const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/revoke', '/handover']);
+const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/online/revoke', '/panel', '/handover', '/runtime/meta', '/runtime', '/runtime/status']);
 const ERROR_CODE_SET = new Set(ERROR_CODES);
-
-// Overridable only so integration tests can run next to an everyday VS Code window.
 const PORT = Number(process.env.TRANSLATE_ANYWHERE_PORT) || 17865;
-function allowedOrigin(origin) {
-  return origin === 'vscode-file://vscode-app' ||
-    /^vscode-webview:\/\/[a-z0-9-]+$/i.test(origin || '');
+const PORTS = Object.freeze([PORT, PORT + 1, PORT + 2]);
+function allowedOrigin(origin) { return origin === 'vscode-file://vscode-app' || /^vscode-webview:\/\/[a-z0-9-]+$/i.test(origin || ''); }
+function proofFor(token, nonce, port, epoch) { return crypto.createHmac('sha256', token).update(`${nonce}${port}${epoch}`).digest('hex'); }
+function validToken(supplied, token) {
+  const actual = Buffer.from(String(supplied || ''));
+  const expected = Buffer.from(String(token || ''));
+  return expected.length > 0 && actual.length === expected.length && timingSafeEqual(actual, expected);
 }
-
-function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), onTip = () => {},
-  onRevokeOnline, onHandover, onFeedback = () => {}, onError = () => {}, port = PORT }) {
-  // Last mouse press in any VS Code page (workbench or webview), so a popup open in one page closes on a click in another.
+function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), getRuntime = () => '',
+  onTip = () => {}, onRevokeOnline, onAuthorizeOnline, onOpenPanel, onHandover, onFeedback = () => {}, onRuntimeStatus = () => {},
+  onError = () => {}, shouldMove = () => undefined, port = PORT, epoch = Date.now(), instance = crypto.randomUUID() }) {
+  let actualPort = port;
   let lastPointer = { time: 0, source: '' };
   let lastAcceptedFeedback = -Infinity;
   const handleRequest = async (req, res) => {
     const origin = req.headers.origin;
+    const requestUrl = new URL(req.url, `http://127.0.0.1:${port}`);
+    const route = requestUrl.pathname;
     const cors = () => allowedOrigin(origin) ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
     const reply = (status, data) => {
       if (res.destroyed) return;
-      res.writeHead(status, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-        ...cors()
-      });
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...cors() });
       res.end(JSON.stringify(data));
     };
     if (!allowedOrigin(origin)) return reply(403, { error: 'Origin rejected' });
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': origin,
-        'Access-Control-Allow-Methods': 'POST',
-        'Access-Control-Allow-Headers': 'Content-Type, X-Immersive-Token',
-        'Access-Control-Max-Age': '600',
-        'Vary': 'Origin'
-      });
+      res.writeHead(204, { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Immersive-Token', 'Access-Control-Max-Age': '600', 'Vary': 'Origin' });
       return res.end();
     }
-    const supplied = Buffer.from(String(req.headers['x-immersive-token'] || ''));
-    const expected = Buffer.from(token);
-    if (!expected.length || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-      return reply(401, { error: 'Invalid bridge token' });
+    const challenge = requestUrl.searchParams.get('nonce');
+    if (route === '/status' && req.method === 'GET' && /^[0-9a-f]{16,128}$/i.test(challenge || '')) {
+      const status = getStatus();
+      return reply(200, { service: 'immersive-translate-vscode', epoch, instance, port: actualPort,
+        runtimeHash: status.runtimeHash || status.uiHash || '', proof: proofFor(token, challenge, actualPort, epoch) });
     }
-    if (req.method !== 'POST' || !BRIDGE_ROUTES.has(req.url)) {
-      return reply(404, { error: 'Unknown route' });
+    if (!validToken(req.headers['x-immersive-token'], token)) return reply(401, { error: 'Invalid bridge token' });
+    if (!BRIDGE_ROUTES.has(route) || !['GET', 'POST'].includes(req.method)) return reply(404, { error: 'Unknown route' });
+    if (route === '/status') return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled(), epoch, instance, port });
+    const moved = route !== '/runtime/status' ? shouldMove() : undefined;
+    if ((route === '/ai' || route === '/lookup') && moved?.port) return reply(503, { moved: moved.port, error: 'Bridge ownership moved' });
+    if (route === '/runtime/meta') {
+      const runtime = String(getRuntime() || '');
+      return reply(200, { hash: crypto.createHash('sha256').update(runtime).digest('hex'), size: Buffer.byteLength(runtime) });
     }
-    if (req.url === '/status') {
-      return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled() });
+    if (route === '/runtime') {
+      const runtime = String(getRuntime() || '');
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store',
+        'X-Runtime-Signature': crypto.createHmac('sha256', token).update(runtime).digest('hex'), 'Access-Control-Expose-Headers': 'X-Runtime-Signature', ...cors() });
+      return res.end(runtime);
     }
-    if (!isEnabled() && req.url !== '/online/revoke' && req.url !== '/handover') {
+    if (!isEnabled() && !['/online/revoke', '/online/authorize', '/handover', '/runtime/status'].includes(route)) {
       return reply(409, { error: 'Translation integration is disabled' });
     }
     let size = 0;
@@ -61,55 +67,55 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
     try {
       for await (const chunk of req) {
         size += chunk.length;
-        if (size > 8192) {
-          reply(413, { error: 'Request exceeds 8192 bytes' });
-          req.destroy();
-          return;
-        }
+        if (size > 8192) { reply(413, { error: 'Request exceeds 8192 bytes' }); req.destroy(); return; }
         chunks.push(chunk);
       }
-      let body;
-      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-      catch { return reply(400, { error: 'Invalid JSON' }); }
-      if (req.url === '/online/revoke') {
+      let body = {};
+      if (chunks.length) {
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+        catch { return reply(400, { error: 'Invalid JSON' }); }
+      }
+      if (route === '/online/authorize' || route === '/online/revoke') {
         if (!Object.hasOwn(ONLINE_PROVIDERS, body.provider)) return reply(400, { error: 'Unknown online translation provider' });
+        if (route === '/online/authorize') {
+          if (!onAuthorizeOnline) return reply(503, { error: 'Online permission management unavailable' });
+          await onAuthorizeOnline(body.provider);
+          return reply(200, { authorized: true, provider: body.provider });
+        }
         if (!onRevokeOnline) return reply(503, { error: 'Online permission management unavailable' });
         await onRevokeOnline(body.provider);
         return reply(200, { revoked: true });
       }
-      if (req.url === '/handover') {
-        if (typeof body.version !== 'string' || !/^\d+\.\d+\.\d+/.test(body.version)) {
-          return reply(400, { error: 'Invalid version' });
-        }
+      if (route === '/runtime/status') {
+        onRuntimeStatus({ hotSwap: body.hotSwap === true, hash: typeof body.hash === 'string' ? body.hash.slice(0, 64) : '' });
+        return reply(200, { ok: true });
+      }
+      if (route === '/handover') {
+        if (typeof body.version !== 'string' || !/^\d+\.\d+\.\d+/.test(body.version)) return reply(400, { error: 'Invalid version' });
         if (body.focus !== undefined && typeof body.focus !== 'boolean') return reply(400, { error: 'Invalid focus flag' });
         const hasBuild = body.uiHash !== undefined || body.runtimeStartedAt !== undefined;
         if (hasBuild && (typeof body.uiHash !== 'string' || !/^[0-9a-f]{8,64}$/i.test(body.uiHash) ||
-            !Number.isSafeInteger(body.runtimeStartedAt) || body.runtimeStartedAt <= 0)) {
-          return reply(400, { error: 'Invalid runtime identity' });
-        }
-        const requester = hasBuild ? {
-          version: body.version, uiHash: body.uiHash.toLowerCase(), runtimeStartedAt: body.runtimeStartedAt,
-          ...(body.focus !== undefined ? { focus: body.focus } : {})
-        } : body.version;
-        const accepted = onHandover ? !!onHandover(requester) : false;
-        return reply(200, { handover: accepted });
+            !Number.isSafeInteger(body.runtimeStartedAt) || body.runtimeStartedAt <= 0)) return reply(400, { error: 'Invalid runtime identity' });
+        const requester = hasBuild ? { version: body.version, uiHash: body.uiHash.toLowerCase(), runtimeStartedAt: body.runtimeStartedAt,
+          ...(body.focus !== undefined ? { focus: body.focus } : {}) } : body.version;
+        return reply(200, { handover: !!onHandover?.(requester) });
       }
-      if (req.url === '/pointer') {
-        if (body.action === 'down' && typeof body.source === 'string' && body.source) {
-          lastPointer = { time: Date.now(), source: body.source.slice(0, 64) };
-        }
+      if (route === '/panel') {
+        await onOpenPanel?.();
+        return reply(200, { opened: true });
+      }
+      if (route === '/pointer') {
+        if (body.action === 'down' && typeof body.source === 'string' && body.source) lastPointer = { time: Date.now(), source: body.source.slice(0, 64) };
         return reply(200, lastPointer);
       }
-      if (req.url === '/tip') {
+      if (route === '/tip') {
         if (!['shown', 'dismissed', 'tried', 'used'].includes(body.action)) return reply(400, { error: 'Unknown tip action' });
         onTip(body.action);
         return reply(200, { ok: true });
       }
-      if (req.url === '/feedback') {
+      if (route === '/feedback') {
         if (!ERROR_CODE_SET.has(body.code)) return reply(400, { error: 'Invalid error code' });
-        if (body.area !== undefined && (typeof body.area !== 'string' || !Object.hasOwn(AREAS, body.area))) {
-          return reply(400, { error: 'Invalid feedback area' });
-        }
+        if (body.area !== undefined && (typeof body.area !== 'string' || !Object.hasOwn(AREAS, body.area))) return reply(400, { error: 'Invalid feedback area' });
         if (typeof body.detail !== 'string') return reply(400, { error: 'Invalid error detail' });
         const now = Date.now();
         if (now - lastAcceptedFeedback < 2000) return reply(200, { queued: false });
@@ -119,11 +125,9 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         await onFeedback(payload);
         return reply(200, { queued: true });
       }
-      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1200) {
-        return reply(400, { error: 'Select between 1 and 1200 characters' });
-      }
-      if (req.url === '/lookup') return reply(200, await dictionary.lookup(body.text, body.lang === 'de' ? 'de' : 'en'));
-      if (req.url === '/vocab') {
+      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1200) return reply(400, { error: 'Select between 1 and 1200 characters' });
+      if (route === '/lookup') return reply(200, await dictionary.lookup(body.text, body.lang === 'de' ? 'de' : 'en'));
+      if (route === '/vocab') {
         if (!vocabulary) return reply(404, { error: 'Vocabulary unavailable' });
         if (!['has', 'toggle'].includes(body.action)) return reply(400, { error: 'Unknown vocabulary action' });
         const field = value => typeof value === 'string' ? value.slice(0, 2000) : '';
@@ -136,10 +140,7 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
       let streaming = false;
       const onDelta = delta => {
         if (res.destroyed) return;
-        if (!streaming) {
-          streaming = true;
-          res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', ...cors() });
-        }
+        if (!streaming) { streaming = true; res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', ...cors() }); }
         res.write(JSON.stringify({ delta }) + '\n');
       };
       try {
@@ -147,14 +148,14 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         if (!streaming) return reply(200, result);
         if (!res.destroyed) res.end(JSON.stringify({ done: true, ...result }) + '\n');
       } catch (error) {
-        if (!streaming) throw error;
+        if (!streaming) { if (error?.code === 'CONSENT_REQUIRED') return reply(403, { error: error.message, code: error.code, provider: error.provider }); throw error; }
         if (!abort.signal.aborted) onError(error);
-        if (!res.destroyed) res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) + '\n');
+        if (!res.destroyed) res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error), code: error.code, provider: error.provider }) + '\n');
       }
-      return;
     } catch (error) {
       onError(error);
-      reply(500, { error: error instanceof Error ? error.message : String(error) });
+      reply(error?.code === 'CONSENT_REQUIRED' ? 403 : 500, { error: error instanceof Error ? error.message : String(error),
+        ...(error?.code ? { code: error.code } : {}), ...(error?.provider ? { provider: error.provider } : {}) });
     }
   };
   const server = http.createServer(handleRequest);
@@ -162,19 +163,13 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
   server.headersTimeout = 10000;
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
-      server.removeListener('error', reject);
-      server.on('error', onError);
-      resolve(server);
-    });
+    server.listen(port, '127.0.0.1', () => { actualPort = server.address().port; server.removeListener('error', reject); server.on('error', onError); resolve(server); });
   });
 }
-
 function compareVersions(a, b) {
   const parse = value => String(value || '').split('.').slice(0, 3).map(part => Number.parseInt(part, 10) || 0);
   const [x, y] = [parse(a), parse(b)];
   for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1;
   return 0;
 }
-
-module.exports = { PORT, allowedOrigin, compareVersions, createBridge };
+module.exports = { PORT, PORTS, proofFor, validToken, allowedOrigin, compareVersions, createBridge };

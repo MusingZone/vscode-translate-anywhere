@@ -17,16 +17,18 @@ async function activate(options = {}) {
   const root = path.join(__dirname, '..');
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-engine-'));
   options.setup?.(folder);
+  const explicitValues = new Set(Object.keys(options.values || { 'translation.engine': 'online', 'online.provider': 'google', 'online.sourceLanguage': 'auto' }));
   const h = {
     values: new Map(Object.entries(options.values || { 'translation.engine': 'online', 'online.provider': 'google', 'online.sourceLanguage': 'auto' })),
     stored: new Map(options.firstInstall ? [] : [
       ['welcomeShown', true],
-      ['releaseNotice.1.0.0', options.releaseNoticeShown !== false]
+      ['releaseNotice.1.1.0', options.releaseNoticeShown !== false]
     ]),
     secrets: new Map(),
     commands: new Map(), configListeners: [], focusListeners: [], textEditorListeners: [], contexts: new Map(),
     errors: [], warnings: [], infos: [], infoChoices: [], closed: 0,
     allow: false, info: options.info, calls: 0, aiCalls: 0, bridge: undefined, panelApi: undefined, bridgeFetches: [],
+    dictionaryLoads: 0, dictionaryDisposals: 0,
     models: options.models, executedCommands: [], commandArguments: [], externalUrls: [], clipboard: '',
     quickPick: options.quickPick, githubSession: options.githubSession, githubAccounts: options.githubAccounts || [],
     authRequests: [], feedbackRequests: [],
@@ -94,8 +96,8 @@ async function activate(options = {}) {
       workspaceFolders: options.workspaceFolders,
       getConfiguration: () => ({
         get: (key, fallback) => h.values.has(key) ? h.values.get(key) : fallback,
-        inspect: () => ({}),
-        update: async (key, value) => h.values.set(key, value)
+        inspect: key => explicitValues.has(key) ? { globalValue: h.values.get(key) } : {},
+        update: async (key, value) => { h.values.set(key, value); explicitValues.add(key); }
       }),
       onDidChangeConfiguration: callback => { h.configListeners.push(callback); return disposable(); }
     },
@@ -153,7 +155,10 @@ async function activate(options = {}) {
       PORT: 0, compareVersions: realBridge.compareVersions,
       createBridge: bridgeOptions => createBridge(bridgeOptions, h)
     },
-    './dictionary': { Dictionary: { load: async () => ({ lookup: text => ({ found: true, translation: text }) }) } },
+    './dictionary': { Dictionary: { load: async () => {
+      h.dictionaryLoads++;
+      return { lookup: text => ({ found: true, translation: text }), dispose: () => { h.dictionaryDisposals++; } };
+    } } },
     ...(options.dictionaryStore ? { './dictionary-store': { ...realRequire('./dictionary-store'), ...options.dictionaryStore } } : {}),
     './online': { ...online, OnlineTranslator: class extends online.OnlineTranslator {
       constructor() { super({ fetchImpl: async (url, init) => { h.calls++; return h.nextResponse(url, init); } }); }
@@ -541,18 +546,18 @@ test('activation makes reload the recommended first action and explains the Chat
   } finally { h.dispose(); }
 });
 
-test('upgrades from 0.x get one short 1.0 note; first installs only get the welcome', async () => {
+test('upgrades get one short 1.1 note; first installs only get the welcome', async () => {
   const upgraded = await activate({
     values: { 'integration.enabled': true, 'integration.autoRepair': false },
     releaseNoticeShown: false
   });
   try {
     await flush();
-    const index = upgraded.infos.findIndex(message => message.includes('1.0'));
+    const index = upgraded.infos.findIndex(message => message.includes('1.1'));
     assert.notEqual(index, -1);
-    assert.ok(upgraded.infos[index].length <= 90, 'the note stays a single short sentence');
-    assert.deepEqual([...upgraded.infoChoices[index]], ['Share feedback']);
-    assert.equal(upgraded.stored.get('releaseNotice.1.0.0'), true);
+    assert.ok(upgraded.infos[index].length <= 180, 'the note stays a single short sentence');
+    assert.deepEqual([...upgraded.infoChoices[index]], ['Share feedback', "Don't show again"]);
+    assert.equal(upgraded.stored.get('releaseNotice.1.1.0'), true);
     assert.equal((await upgraded.panelApi.state()).releaseLine, true);
     await upgraded.panelApi.dismissReleaseLine();
     assert.equal((await upgraded.panelApi.state()).releaseLine, false);
@@ -562,11 +567,38 @@ test('upgrades from 0.x get one short 1.0 note; first installs only get the welc
   try {
     await flush();
     assert.equal(fresh.infos.length, 1, 'only the welcome is shown');
-    assert.doesNotMatch(fresh.infos[0], /1\.0/);
-    assert.equal(fresh.stored.get('releaseNotice.1.0.0'), true, 'a later activation is not mistaken for an upgrade');
+    assert.doesNotMatch(fresh.infos[0], /1\.1/);
+    assert.equal(fresh.stored.get('releaseNotice.1.1.0'), true, 'a later activation is not mistaken for an upgrade');
     assert.equal((await fresh.panelApi.state()).releaseLine, false, 'new users do not get the sidebar line either');
-    assert.equal(fresh.stored.get('releaseLine.1.0.0'), true);
+    assert.equal(fresh.stored.get('releaseLine.1.1.0'), true);
   } finally { fresh.dispose(); }
+});
+
+test('release notifications can be disabled without losing the quiet sidebar note', async () => {
+  const quiet = await activate({
+    values: {
+      'integration.enabled': true, 'integration.autoRepair': false,
+      'notifications.releaseNotes': false
+    },
+    releaseNoticeShown: false
+  });
+  try {
+    await flush();
+    assert.equal(quiet.infos.some(message => message.includes('1.1')), false);
+    assert.equal((await quiet.panelApi.state()).releaseLine, true);
+    assert.equal(quiet.stored.get('releaseNotice.1.1.0'), false);
+  } finally { quiet.dispose(); }
+
+  const dismissed = await activate({
+    values: { 'integration.enabled': true, 'integration.autoRepair': false },
+    releaseNoticeShown: false,
+    info: items => items.find(item => item === "Don't show again")
+  });
+  try {
+    await flush();
+    assert.equal(dismissed.values.get('notifications.releaseNotes'), false);
+    assert.equal(dismissed.stored.get('releaseNotice.1.1.0'), true);
+  } finally { dismissed.dispose(); }
 });
 
 test('Chat can activate in a new window while the current window remains untouched', async () => {
@@ -1006,11 +1038,14 @@ test('a same-version legacy owner yields once to the non-focus-based bridge', as
 test('the owner always releases the port to a newer package version', async () => {
   const h = await activate();
   try {
+    await flush();
+    assert.ok(h.dictionaryLoads >= 1);
     assert.equal(h.bridge.onHandover('0.0.1'), false);
     assert.equal(h.bridge.onHandover(require('../package.json').version), false);
     assert.equal(h.bridge.onHandover('99.0.0'), true);
     await flush();
     assert.equal(h.closed, 1);
+    assert.equal(h.dictionaryDisposals, 1, 'a former owner releases its dictionary worker before the new owner loads');
   } finally { h.dispose(); }
 });
 
@@ -1117,4 +1152,31 @@ test('one stable bridge translates from background windows without focus handove
     assert.equal(background.status, 200);
     assert.match(await background.text(), /background/, 'queued work completes while the owner window is unfocused');
   } finally { peer.dispose(); owner.dispose(); }
+});
+
+
+test('AI provider profiles restore model and URL while secrets expose only a masked hint', async () => {
+  const h = await activate({ values: {
+    'translation.engine': 'ai', 'ai.provider': 'openai', 'ai.apiModel': 'gpt-special', 'ai.baseUrl': 'https://proxy.example/v1'
+  } });
+  try {
+    await h.panelApi.update('ai.provider', 'deepseek');
+    assert.equal(h.values.get('ai.apiModel'), undefined);
+    assert.equal(h.values.get('ai.baseUrl'), undefined);
+    await h.panelApi.update('ai.apiModel', 'deepseek-reasoner');
+    await h.panelApi.update('ai.baseUrl', 'https://deep.example/v1');
+    await h.panelApi.update('ai.provider', 'openai');
+    assert.equal(h.values.get('ai.apiModel'), 'gpt-special');
+    assert.equal(h.values.get('ai.baseUrl'), 'https://proxy.example/v1');
+    await h.panelApi.update('ai.provider', 'deepseek');
+    assert.equal(h.values.get('ai.apiModel'), 'deepseek-reasoner');
+    assert.equal(h.values.get('ai.baseUrl'), 'https://deep.example/v1');
+    await h.panelApi.setKey('deepseek', 'top-secret-1234');
+    const state = await h.panelApi.state();
+    assert.equal(state.hasKey, true);
+    assert.equal(state.keyHint, '\u2022\u2022\u2022\u20221234');
+    assert.doesNotMatch(JSON.stringify(state), /top-secret/);
+    await h.panelApi.clearKey('deepseek');
+    assert.equal((await h.panelApi.state()).hasKey, false);
+  } finally { h.dispose(); }
 });

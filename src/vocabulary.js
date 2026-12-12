@@ -76,9 +76,11 @@ class Vocabulary {
 
   write(file, value) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = file + '.tmp';
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2), 'utf8');
-    fs.renameSync(temp, file);
+    const temp = `${file}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+    try {
+      fs.writeFileSync(temp, JSON.stringify(value, null, 2), 'utf8');
+      fs.renameSync(temp, file);
+    } finally { try { fs.unlinkSync(temp); } catch {} }
   }
 
   save(entries, removedKeys = []) {

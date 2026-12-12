@@ -3,6 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { installBrowserRelay } = require('./browser-relay');
+const { STUB_VERSION, installRuntimeStub } = require('./stub');
+const RUNTIME_ABI = 'v1';
 
 const BEGIN = '/* IMMERSIVE_TRANSLATE_BEGIN */';
 const END = '/* IMMERSIVE_TRANSLATE_END */';
@@ -81,14 +83,20 @@ function withoutOurPatch(key, text, endpoint) {
     .split(FRESH).join('').split(BROWSER_HOOK).join('')
     .split('globalThis.__imtBrowserServices={cdp:this.cdpService,browsers:this.browserViewService};' +
       'globalThis.__imtInstallBrowserRelay?.(globalThis.__imtBrowserServices);').join('');
-  if (key === 'html') return text.replace(` ${endpoint};`, ';').replace(STAMP, '');
+  if (key === 'html') {
+    const endpoints = Array.isArray(endpoint) ? endpoint : [endpoint];
+    for (const item of endpoints) text = text.replace(` ${item}`, '');
+    return text.replace(/connect-src([^;]+);/, match => match.replace(/\s+;/, ';')).replace(STAMP, '');
+  }
   if (key === 'loader') return text.replace(STAMP, '');
   if (key === 'browserMain') return text.replace(block, '')
     .replace(LEGACY_BROWSER_MAIN_ATTACH, '$2')
     .replace(/\(globalThis\.__imtAttachBrowser\((\w+)\),(\w+\.ipc\.on\("vscode:browserView:keydown",\w+\))\)/g, '$2');
   if (key === 'browserPreload') return text.replace(block, '');
   if (key === 'webview') {
-    return text.replace(block, '').replace(`connect-src ${endpoint}; `, '').replace(/'sha256-[A-Za-z0-9+/=]+'/g, "'sha256'");
+    const endpoints = Array.isArray(endpoint) ? endpoint : [endpoint];
+    for (const item of endpoints) text = text.replace(` ${item}`, '');
+    return text.replace(block, '').replace(/connect-src[^;]*; /, '').replace(/script-src blob: /, 'script-src ').replace(/'sha256-[A-Za-z0-9+/=]+'/g, "'sha256'");
   }
   return withoutChecksums(text);
 }
@@ -123,12 +131,15 @@ async function withPatchLock(stateFolder, action, { timeoutMs = 600000, staleMs 
   }
 }
 
-// The injected config identifies patched content by hash, while package version is included separately for
-// user-facing stale-version decisions. Releases that leave the runtime unchanged do not rewrite VS Code files.
-const patchConfig = ({ endpoint, token, runtime, version }) => ({
-  endpoint, token, uiHash: digest(runtime).slice(0, 16), ...(version ? { version } : {})
-});
-
+// Patch identity is deliberately independent of runtime contents: downloaded code can hot-swap in place.
+const runtimeModule = runtime => `export const runtime = (\n${runtime}\n); export async function start(config, host) { return runtime(config, undefined, host); }`;
+const patchConfig = ({ endpoint, endpoints = [], token, runtime, version }) => {
+  const ladder = [...new Set([...(endpoints || []), endpoint].filter(Boolean))];
+  const module = runtimeModule(runtime);
+  return { endpoint, endpoints: ladder, token, uiHash: digest(`${STUB_VERSION}:${RUNTIME_ABI}`).slice(0, 16),
+    embeddedHash: digest(module), runtimeHash: digest(module), patchIdentity: `${STUB_VERSION}:${RUNTIME_ABI}`,
+    ...(version ? { version } : {}) };
+};
 // True when this installation's patched files were written after `since` (ms), i.e. a renderer started before
 // that moment is still running the unpatched (or previously patched) UI.
 function patchedAfter(root, stateFolder, since) {
@@ -162,10 +173,11 @@ function pruneStaleStates(stateFolder) {
 }
 
 function addConnectSource(html, endpoint) {
+  const sources = Array.isArray(endpoint) ? endpoint : [endpoint];
   let count = 0;
-  const result = html.replace(/connect-src(\s+)([^;"]+)(;)/g, (match, space, sources, end) => {
+  const result = html.replace(/connect-src(\s+)([^;"]+)(;)/g, (match, space, existing, end) => {
     count++;
-    return `connect-src${space}${sources} ${endpoint}${end}`;
+    return `connect-src${space}${existing} ${sources.join(' ')}${end}`;
   });
   if (count !== 1) throw new Error('Unsupported workbench CSP: expected exactly one connect-src directive');
   return result;
@@ -192,7 +204,7 @@ function patchWindow(window, originals, block, config) {
   const bundleSource = checksummed ? source.replace(ISPURE, `$1${FRESH}$2`) : source;
   const bundleBlock = bundleSource === source ? block : block.replace(`${BEGIN}\n`, `${BEGIN}\n${freshHelper(window.product)}\n`);
   const bundle = bundleSource + '\n' + bundleBlock + '\n';
-  let html = addConnectSource(html0, config.endpoint);
+  let html = addConnectSource(html0, config.endpoints || config.endpoint);
   let loader = originals[keys.loader];
   // Both URLs must change together: a fresh loader is only fetched if the page references it under a new URL.
   const countOf = (text, pattern) => (text.match(new RegExp(pattern.source, 'g')) || []).length;
@@ -208,7 +220,8 @@ function patchWindow(window, originals, block, config) {
 
 function patchSources(originals, runtime, config) {
   const relay = `;(${installBrowserRelay.toString()})(globalThis,${JSON.stringify(config)},(${runtime}));`;
-  const block = `${BEGIN}\n;(${runtime})(${JSON.stringify(config)});\n${relay}\n${END}`;
+  const swapRelay = `runtime => { globalThis.__imtDisposeBrowserRelay?.(); (${installBrowserRelay.toString()})(globalThis,${JSON.stringify(config)},runtime); }`;
+  const block = `${BEGIN}\n;(${installRuntimeStub.toString()})(${JSON.stringify(config)},(${runtime}),${swapRelay});\n${relay}\n${END}`;
   const patched = patchWindow(WINDOWS.workbench, originals, block, config);
   if (originals.sessionsBundle !== undefined && originals.sessionsHtml !== undefined) {
     // Best effort: an Agents window layout this version does not recognize stays untouched.
@@ -240,7 +253,8 @@ function patchSources(originals, runtime, config) {
   const webview = originals.webview
     .replace(pattern, (_all, open, _script, close) => open + script + close)
     .replace(`'sha256-${oldHash}'`, `'sha256-${newHash}'`)
-    .replace("frame-src 'self';", `connect-src ${config.endpoint}; frame-src 'self';`);
+    .replace(/script-src /, "script-src blob: ")
+    .replace("frame-src 'self';", `connect-src ${(config.endpoints || [config.endpoint]).join(' ')}; frame-src 'self';`);
   patched.webview = webview;
   if (originals.browserMain !== undefined) patched.browserMain = originals.browserMain;
   if (originals.browserPreload !== undefined) patched.browserPreload = originals.browserPreload;
@@ -298,7 +312,7 @@ function applyPatch(root, stateFolder, runtime, config) {
     if (record && digest(current[key]) === record.patchedHash) {
       if (!backupValid) throw new Error(`Backup corrupted: ${file}`);
       originals[key] = backup;
-    } else if (backupValid && withoutOurPatch(key, current[key], config.endpoint) === withoutOurPatch(key, backup, config.endpoint)) {
+    } else if (backupValid && withoutOurPatch(key, current[key], config.endpoints || config.endpoint) === withoutOurPatch(key, backup, config.endpoints || config.endpoint)) {
       // Only our own patch differs from the verified pristine backup: an earlier/interrupted run of this extension
       // (e.g. an older UI version or two windows patching concurrently). Rebuild from the backup instead of failing.
       originals[key] = backup;
@@ -308,6 +322,11 @@ function applyPatch(root, stateFolder, runtime, config) {
       originals[key] = current[key];
     }
   }
+  const expectedHash = state?.runtimeHash;
+  const stablePatch = state?.patchIdentity && state.patchIdentity === config.patchIdentity &&
+    Object.keys(files).every(key => state.files[key] && digest(current[key]) === state.files[key].patchedHash);
+  if (stablePatch) return { changed: false, stateFile, browserUnsupported: !supportsBrowser(originals), mainChanged: false,
+    runtimeChanged: expectedHash !== config.runtimeHash };
   const patched = patchSources(originals, runtime, config);
   const browserUnsupported = !supportsBrowser(originals);
   const changedKeys = Object.keys(files).filter(key => current[key] !== patched[key]);
@@ -322,7 +341,7 @@ function applyPatch(root, stateFolder, runtime, config) {
     fs.writeFileSync(probe, '', { flag: 'wx' });
     fs.unlinkSync(probe);
   }
-  const next = { root, files: {} };
+  const next = { root, patchIdentity: config.patchIdentity, runtimeHash: config.runtimeHash, files: {} };
   for (const [key, file] of Object.entries(files)) {
     const backup = path.join(stateFolder, `${digest(root).slice(0, 16)}-${key}.original`);
     if (!fs.existsSync(backup)) fs.writeFileSync(backup, originals[key], 'utf8');
@@ -441,5 +460,5 @@ function inspectInstallation(root, stateFolder) {
 
 module.exports = {
   applyPatch, restorePatch, inspectInstallation, patchSources, pathsFor, digest, normalizeRoot,
-  withPatchLock, patchConfig, patchedAfter, pruneStaleStates, withoutOurPatch
+  withPatchLock, patchConfig, runtimeModule, patchedAfter, pruneStaleStates, withoutOurPatch
 };

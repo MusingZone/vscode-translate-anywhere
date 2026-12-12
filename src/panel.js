@@ -31,8 +31,8 @@ const STRINGS = {
     contactEmailHint: 'Add a valid contact email to use MyMemory’s documented 10× quota. No shared key is used.',
     setContactEmail: 'Add email for 10× quota', clearContactEmail: 'Manage saved email',
     onlineAllow: 'Allow this service', allowService: 'Allow {0}', onlineRevoke: 'Revoke permission',
-    onlineAllowed: 'Allowed on this device', onlineBlocked: 'Not allowed yet. Nothing is sent online until you click the Allow button below.',
-    staleBridge: 'Another VS Code window still runs the older version {0} and answers translations for all windows, so the engine selected here is not used yet. Reload the other windows (Developer: Reload Window) or restart VS Code.',
+    onlineAllowed: 'Allowed on this device', onlineBlocked: 'Not allowed yet. Nothing is sent online until you click the Allow button below.', onlineIntro: 'Online / Google is ready as the out-of-box choice. Nothing is sent until you allow it below.',
+    staleBridge: 'Another window running version {0} will be replaced automatically. If every ladder port is occupied, reload the stale window or restart VS Code.',
     ai: 'AI engine', provider: 'Provider', model: 'Model', chooseModel: '— Choose a model —', recommended: 'Recommended (light & fast)',
     otherModels: 'Other models', hiddenModel: 'hidden in Language Models', missingModel: 'not available',
     noModelChosen: 'Choose the model for phrases and paragraphs. A small, fast one works best.',
@@ -42,7 +42,7 @@ const STRINGS = {
     speedRunning: 'One warm-up and three timed runs per model. This can take a minute.',
     fastest: 'Fastest: {0} · {1}', recommendedPick: 'Recommended: {0} · {1}', firstWords: 'first words {0}', useIt: 'Use it', speedNone: 'No model answered within 20 seconds.',
     speedUnauthorized: '{0} not authorized yet, so not measured. Choose one and click "Allow access".', close: 'Close', apiKey: 'API key', keySaved: 'Saved in the OS keychain',
-    keyMissing: 'Not set', keyOptional: 'Optional', setKey: 'Set key', getKey: 'Get a key', fetch: 'Fetch list', fetching: 'Loading…',
+    keyMissing: 'Not set', keyOptional: 'Optional', saveKey: 'Save', clearKey: 'Clear', showKey: 'Show key', hideKey: 'Hide key', modelsCount: '{0} models', resetUrl: 'Reset to default', testConnection: 'Test connection', testingConnection: 'Testing\u2026', setKey: 'Set key', getKey: 'Get a key', fetch: 'Fetch list', fetching: 'Loading\u2026',
     baseUrl: 'API base URL', noModels: 'No VS Code language model is available. Choose Online or Offline above, or configure an AI provider.',
     vocabulary: 'Vocabulary', vocabEmpty: 'Click ☆ in the translation popup to collect words and sentences here.', vocabMore: '{0} more in the full list →', vocabShowMore: 'Show {0} more ▾', vocabShowLess: 'Show less ▴',
     open: 'Open', export: 'Export CSV', remove: 'Remove…',
@@ -52,7 +52,9 @@ const STRINGS = {
     dictShared: 'Served by another VS Code window', bundled: 'bundled', downloaded: 'downloaded', custom: 'custom file',
     download: 'Download', choose: 'Choose file…', useDefault: 'Use default',
     surfaces: 'Where to translate…', allSettings: 'All settings', log: 'Show log', feedback: 'Send feedback',
-    releaseLine: 'Version 1.0 is here, one month after the first release.', releaseLineFeedback: 'Share feedback',
+    releaseLine: 'Version 1.1: Online-first setup and in-place UI updates.', releaseLineFeedback: 'Share feedback',
+    releaseNotifications: 'Show update notifications', releaseNotificationsHint: 'Version highlights also stay in this sidebar.',
+    loadingPanel: 'Loading Translate Anywhere…', loadingPanelHint: 'Preparing settings and dictionary status.',
     fbTitle: 'Feedback', fbBug: 'Something broke', fbIdea: 'Idea', fbPraise: 'Works well', fbOther: 'Other',
     fbPlaceholder: 'Optional — a few words, or just use the choices above.',
     fbArea: 'Where did it happen? (optional)', fbAreaNone: 'Not sure / skip',
@@ -102,6 +104,7 @@ const STRINGS = {
     setContactEmail: '添加邮箱，解锁 10 倍额度', clearContactEmail: '管理已保存邮箱',
     onlineAllow: '允许此服务', allowService: '允许 {0}', onlineRevoke: '撤销授权',
     onlineAllowed: '已在本机授权', onlineBlocked: '尚未授权。点击下方「允许」按钮前，不会发送任何在线文本。',
+    onlineIntro: '\u5728\u7ebf / Google \u5df2\u4f5c\u4e3a\u5f00\u7bb1\u5373\u7528\u9009\u62e9\u3002\u70b9\u51fb\u4e0b\u65b9\u5141\u8bb8\u524d\u4e0d\u4f1a\u53d1\u9001\u4efb\u4f55\u5185\u5bb9\u3002',
     staleBridge: '另一个 VS Code 窗口仍在运行旧版本 {0}，并为所有窗口处理翻译，因此这里选择的翻译引擎暂未生效。请重载其他窗口（Developer: Reload Window）或重启 VS Code。',
     ai: 'AI 引擎', provider: '服务商', model: '模型', chooseModel: '— 请选择模型 —', recommended: '推荐（轻量、快速）',
     otherModels: '其他模型', hiddenModel: '已在“语言模型”中隐藏', missingModel: '不可用',
@@ -112,7 +115,7 @@ const STRINGS = {
     speedRunning: '每个模型预热一次、计时三次，可能需要一分钟左右。',
     fastest: '最快：{0} · {1}', recommendedPick: '推荐：{0} · {1}', firstWords: '首字 {0}', useIt: '改用此模型', speedNone: '没有模型在 20 秒内返回结果。',
     speedUnauthorized: '{0} 个模型尚未授权，未参与测速。选中后点击“授权使用”即可。', close: '关闭', apiKey: 'API Key', keySaved: '已保存在系统钥匙串', keyMissing: '未设置', keyOptional: '可选',
-    setKey: '设置 Key', getKey: '获取 Key', fetch: '获取列表', fetching: '加载中…', baseUrl: 'API 地址',
+    saveKey: '\u4fdd\u5b58', clearKey: '\u6e05\u9664', showKey: '\u663e\u793a Key', hideKey: '\u9690\u85cf Key', modelsCount: '{0} \u4e2a\u6a21\u578b', resetUrl: '\u6062\u590d\u9ed8\u8ba4\u5730\u5740', testConnection: '\u6d4b\u8bd5\u8fde\u63a5', testingConnection: '\u6d4b\u8bd5\u4e2d\u2026', setKey: '\u8bbe\u7f6e Key', getKey: '\u83b7\u53d6 Key', fetch: '\u83b7\u53d6\u5217\u8868', fetching: '\u52a0\u8f7d\u4e2d\u2026', baseUrl: 'API \u5730\u5740',
     noModels: '没有可用的 VS Code 语言模型。请登录 GitHub Copilot 或选择其他服务商。',
     vocabulary: '生词本', vocabEmpty: '在翻译弹窗中点击 ☆，即可把单词和句子收藏到这里。', vocabMore: '另有 {0} 条，查看完整列表 →', vocabShowMore: '展开其余 {0} 条 ▾', vocabShowLess: '收起 ▴',
     open: '打开', export: '导出 CSV', remove: '删除…',
@@ -122,7 +125,9 @@ const STRINGS = {
     dictShared: '由另一个 VS Code 窗口提供', bundled: '内置', downloaded: '已下载', custom: '自定义文件',
     download: '下载', choose: '选择文件…', useDefault: '恢复默认',
     surfaces: '翻译范围…', allSettings: '全部设置', log: '查看日志', feedback: '反馈意见',
-    releaseLine: '首发一个月，1.0 正式版来了。', releaseLineFeedback: '反馈一下',
+    releaseLine: '\u7248\u672c 1.1\uff1a\u5728\u7ebf\u4f18\u5148\u4e0e UI \u70ed\u66f4\u65b0\u3002', releaseLineFeedback: '\u53cd\u9988\u4e00\u4e0b',
+    releaseNotifications: '\u663e\u793a\u7248\u672c\u66f4\u65b0\u63d0\u793a', releaseNotificationsHint: '\u7248\u672c\u4eae\u70b9\u4e5f\u4f1a\u4fdd\u7559\u5728\u4fa7\u8fb9\u680f\u9876\u90e8\u3002',
+    loadingPanel: '\u6b63\u5728\u8f7d\u5165 Translate Anywhere\u2026', loadingPanelHint: '\u6b63\u5728\u51c6\u5907\u8bbe\u7f6e\u548c\u8bcd\u5178\u72b6\u6001\u3002',
     fbTitle: '反馈', fbBug: '出了问题', fbIdea: '建议', fbPraise: '好用', fbOther: '其他',
     fbPlaceholder: '选填；写几句话，或只做上面的选择也可以。',
     fbArea: '发生在哪里？（选填）', fbAreaNone: '不确定 / 跳过',
@@ -172,6 +177,7 @@ const STRINGS = {
     setContactEmail: 'Adresse für 10×-Kontingent', clearContactEmail: 'Gespeicherte Adresse verwalten',
     onlineAllow: 'Diesen Dienst erlauben', allowService: '{0} erlauben', onlineRevoke: 'Berechtigung widerrufen',
     onlineAllowed: 'Auf diesem Gerät erlaubt', onlineBlocked: 'Noch nicht erlaubt. Bis zum Klick unten wird nichts online gesendet.',
+    onlineIntro: 'Online / Google ist die Startauswahl. Vor Ihrer Zustimmung wird nichts gesendet.',
     staleBridge: 'Ein anderes VS Code-Fenster führt noch die ältere Version {0} aus und übernimmt die Übersetzungen aller Fenster; die hier gewählte Engine wird daher noch nicht verwendet. Andere Fenster neu laden (Developer: Reload Window) oder VS Code neu starten.',
     ai: 'KI-Engine', provider: 'Anbieter', model: 'Modell', chooseModel: '— Modell auswählen —', recommended: 'Empfohlen (leicht & schnell)',
     otherModels: 'Weitere Modelle', hiddenModel: 'in Sprachmodelle ausgeblendet', missingModel: 'nicht verfügbar',
@@ -183,7 +189,7 @@ const STRINGS = {
     fastest: 'Am schnellsten: {0} · {1}', recommendedPick: 'Empfohlen: {0} · {1}', firstWords: 'erste Wörter {0}', useIt: 'Verwenden', speedNone: 'Kein Modell hat innerhalb von 20 Sekunden geantwortet.',
     speedUnauthorized: '{0} noch nicht autorisiert und daher nicht gemessen. Eines auswählen und auf „Zugriff erlauben“ klicken.', close: 'Schließen', apiKey: 'API-Schlüssel',
     keySaved: 'Im Schlüsselbund des Betriebssystems gespeichert', keyMissing: 'Nicht festgelegt', keyOptional: 'Optional',
-    setKey: 'Schlüssel festlegen', getKey: 'Schlüssel erhalten', fetch: 'Liste abrufen', fetching: 'Wird geladen…',
+    saveKey: 'Speichern', clearKey: 'L\u00f6schen', showKey: 'Schl\u00fcssel anzeigen', hideKey: 'Schl\u00fcssel verbergen', modelsCount: '{0} Modelle', resetUrl: 'Auf Standard zur\u00fccksetzen', testConnection: 'Verbindung testen', testingConnection: 'Wird getestet\u2026', setKey: 'Schl\u00fcssel festlegen', getKey: 'Schl\u00fcssel erhalten', fetch: 'Liste abrufen', fetching: 'Wird geladen\u2026',
     baseUrl: 'API-Basis-URL',
     noModels: 'Kein VS Code-Sprachmodell verfügbar. Melden Sie sich bei GitHub Copilot an oder wählen Sie einen anderen Anbieter.',
     vocabulary: 'Vokabelliste', vocabEmpty: 'Im Übersetzungsfenster auf ☆ klicken, um Wörter und Sätze hier zu sammeln.', vocabMore: '{0} weitere in der vollständigen Liste →', vocabShowMore: '{0} weitere anzeigen ▾', vocabShowLess: 'Weniger anzeigen ▴',
@@ -194,7 +200,9 @@ const STRINGS = {
     dictShared: 'Wird von einem anderen VS Code-Fenster bereitgestellt', bundled: 'mitgeliefert', downloaded: 'heruntergeladen', custom: 'eigene Datei',
     download: 'Herunterladen', choose: 'Datei auswählen…', useDefault: 'Standard verwenden',
     surfaces: 'Wo übersetzt wird…', allSettings: 'Alle Einstellungen', log: 'Protokoll anzeigen', feedback: 'Feedback senden',
-    releaseLine: 'Version 1.0 ist da – einen Monat nach dem ersten Release.', releaseLineFeedback: 'Feedback geben',
+    releaseLine: 'Version 1.1: Online-Standard und UI-Hot-Swap.', releaseLineFeedback: 'Feedback geben',
+    releaseNotifications: 'Update-Benachrichtigungen anzeigen', releaseNotificationsHint: 'Versionshinweise bleiben auch in dieser Seitenleiste.',
+    loadingPanel: 'Translate Anywhere wird geladen…', loadingPanelHint: 'Einstellungen und Wörterbuchstatus werden vorbereitet.',
     fbTitle: 'Feedback', fbBug: 'Fehler', fbIdea: 'Idee', fbPraise: 'Gefällt mir', fbOther: 'Sonstiges',
     fbPlaceholder: 'Optional – ein paar Worte oder nur die Auswahl oben.',
     fbArea: 'Wo? (optional)', fbAreaNone: 'Unsicher / überspringen',
@@ -237,8 +245,9 @@ class SettingsPanel {
     view.webview.options = { enableScripts: true, localResourceRoots: [] };
     view.webview.onDidReceiveMessage(message => this.receive(message).catch(error =>
       this.post({ type: 'error', message: error instanceof Error ? error.message : String(error) })));
-    view.onDidChangeVisibility(() => { if (view.visible) this.refresh(); });
+    view.onDidChangeVisibility(() => { this.api.visibilityChanged?.(view.visible); if (view.visible) this.refresh(); });
     view.onDidDispose(() => { this.view = undefined; this.language = undefined; this.focusTarget = undefined; this.problemFocusToken = 0; });
+    view.webview.html = this.html(STRINGS.en);
     this.refresh();
   }
 
@@ -286,6 +295,7 @@ class SettingsPanel {
   }
 
   async receive(message) {
+    this.api.onMessage?.();
     switch (message.type) {
       case 'ready': return this.refresh();
       case 'focused': {
@@ -312,6 +322,9 @@ class SettingsPanel {
         try { this.post({ type: 'models', models: await this.api.listModels() }); }
         catch (error) { this.post({ type: 'models', error: error instanceof Error ? error.message : String(error) }); }
         return undefined;
+      case 'setKey': await this.api.setKey(message.provider, String(message.key || '')); return this.refresh();
+      case 'clearKey': await this.api.clearKey(message.provider); return this.refresh();
+      case 'testProvider': this.post({ type: 'providerTest', result: await this.api.testProvider() }); return undefined;
       case 'refreshOnlineModels':
         try { this.post({ type: 'onlineModels', models: await this.api.refreshOnlineModels() }); }
         catch (error) { this.post({ type: 'onlineModels', error: error instanceof Error ? error.message : String(error) }); }
@@ -393,6 +406,29 @@ class SettingsPanel {
   a { color: var(--vscode-textLink-foreground); cursor: pointer; text-decoration: none; }
   a:hover { text-decoration: underline; }
   [hidden] { display: none !important; }
+  .initial-loading { position: fixed; inset: 0; z-index: 20; display: grid; align-content: start; padding: 8px 14px 18px;
+    background: var(--vscode-sideBar-background, var(--vscode-editor-background)); color: var(--vscode-foreground); }
+  body.ready .initial-loading { display: none; }
+  .loading-brand { display: flex; gap: 9px; align-items: center; padding: 8px 2px 13px; border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(128,128,128,.2)); }
+  .loading-mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 5px; flex: none;
+    color: var(--vscode-button-secondaryForeground, inherit); background: var(--vscode-button-secondaryBackground, rgba(128,128,128,.16));
+    border: 1px solid var(--vscode-button-border, rgba(128,128,128,.35)); font: 600 11px var(--vscode-font-family); }
+  .loading-title { font-size: 14px; font-weight: 600; }
+  .loading-section { padding: 10px 2px 12px; border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(128,128,128,.2)); }
+  .loading-heading { display: grid; grid-template-columns: 9px 1fr; align-items: center; gap: 5px; margin-bottom: 9px; }
+  .loading-caret { width: 0; height: 0; border-top: 4px solid currentColor; border-left: 4px solid transparent; border-right: 4px solid transparent; opacity: .45; }
+  .loading-line, .loading-field, .loading-button { border-radius: 3px; background: var(--vscode-sideBarSectionHeader-background, rgba(128,128,128,.18));
+    animation: loadingShimmer 1.25s ease-in-out infinite alternate; }
+  .loading-line { height: 7px; }
+  .loading-line.heading { width: 34%; height: 8px; }
+  .loading-line.short { width: 58%; }
+  .loading-row { display: grid; grid-template-columns: minmax(54px, 28%) minmax(0, 1fr); align-items: center; gap: 9px; margin: 7px 0; }
+  .loading-field { height: 24px; border: 1px solid var(--vscode-input-border, rgba(128,128,128,.16)); }
+  .loading-actions { display: flex; gap: 6px; margin-top: 9px; }
+  .loading-button { width: 66px; height: 23px; }
+  .loading-button.secondary { width: 82px; opacity: .68; }
+  @keyframes loadingShimmer { to { opacity: .45; } }
+  @media (prefers-reduced-motion: reduce) { .loading-line, .loading-field, .loading-button { animation: none; } }
   footer { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 16px; }
   .grow { flex: 1; }
   .end { margin: 0 0 0 auto; }
@@ -480,7 +516,26 @@ class SettingsPanel {
   pre.diag { max-height: 140px; overflow: auto; margin: 4px 0 0; padding: 6px 8px; border-radius: 3px; font: 11px var(--vscode-editor-font-family, monospace);
     background: var(--vscode-textCodeBlock-background, rgba(128,128,128,.1)); white-space: pre-wrap; }
   .confirm { margin-top: 8px; font-size: 12px; }
-</style></head><body>
+</style></head><body aria-busy="true">
+<div class="initial-loading" id="initialLoading" role="status" aria-live="polite">
+  <div class="loading-brand"><span class="loading-mark" aria-hidden="true">文A</span><div><div class="loading-title">${s.loadingPanel}</div><div class="muted">${s.loadingPanelHint}</div></div></div>
+  <div class="loading-section" aria-hidden="true">
+    <div class="loading-heading"><span class="loading-caret"></span><span class="loading-line heading"></span></div>
+    <div class="loading-row"><span class="loading-line short"></span><span class="loading-field"></span></div>
+    <div class="loading-actions"><span class="loading-button"></span><span class="loading-button secondary"></span></div>
+  </div>
+  <div class="loading-section" aria-hidden="true">
+    <div class="loading-heading"><span class="loading-caret"></span><span class="loading-line heading"></span></div>
+    <div class="loading-row"><span class="loading-line short"></span><span class="loading-field"></span></div>
+    <div class="loading-row"><span class="loading-line"></span><span class="loading-field"></span></div>
+  </div>
+  <div class="loading-section" aria-hidden="true">
+    <div class="loading-heading"><span class="loading-caret"></span><span class="loading-line heading"></span></div>
+    <div class="loading-row"><span class="loading-line short"></span><span class="loading-field"></span></div>
+    <div class="loading-row"><span class="loading-line"></span><span class="loading-field"></span></div>
+    <div class="loading-actions"><span class="loading-button"></span></div>
+  </div>
+</div>
 <div class="banner" id="banner" role="alert" hidden><span id="bannerText"></span><button class="icon" id="bannerClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <div class="card error" id="staleCard" role="alert" hidden></div>
 <div class="note" id="releaseLine" hidden><span>${s.releaseLine} <a id="releaseFeedback">${s.releaseLineFeedback}</a></span><button class="icon" id="releaseClose" title="${s.close}" aria-label="${s.close}">×</button></div>
@@ -538,8 +593,9 @@ class SettingsPanel {
 <details class="sec" data-sec="translation" open>
   <summary>${s.translation}</summary>
   <label class="row" for="translationEngine">${s.engine}</label>
-  <select id="translationEngine" data-key="translation.engine"><option value="ai">${s.engineAI}</option><option value="online">${s.engineOnline}</option><option value="offline">${s.engineOffline}</option></select>
+  <select id="translationEngine" data-key="translation.engine"><option value="online">${s.engineOnline}</option><option value="ai">${s.engineAI}</option><option value="offline">${s.engineOffline}</option></select>
   <div class="card" id="onlineSection" hidden>
+    <div class="muted" id="onlineIntro" hidden></div>
     <label class="row" for="onlineProvider">${s.online}</label>
     <select id="onlineProvider" data-key="online.provider"><option value="google">${s.googleOnline}</option><option value="mymemory">${s.mymemoryOnline}</option><option value="aihorde">${s.aiHordeOnline}</option></select>
     <div id="onlineModelBox" hidden>
@@ -579,13 +635,17 @@ class SettingsPanel {
     <div class="muted" id="noModels" hidden>${s.noModels}</div>
   </div>
   <div id="httpAI" hidden>
-    <label class="row">${s.apiKey}</label>
-    <div class="inline"><span id="keyState" class="grow"></span><button data-command="translateAnywhere.setApiKey">${s.setKey}</button></div>
-    <div class="muted"><a id="keyLink" hidden>${s.getKey} ↗</a></div>
+    <label class="row" for="apiKeyInput">${s.apiKey} <span id="apiKeyOptional" class="muted"></span></label>
+    <div class="inline"><input type="password" id="apiKeyInput" autocomplete="off" spellcheck="false"><button id="keyEye" title="${s.showKey}" aria-label="${s.showKey}">?</button></div>
+    <div class="buttons"><button class="primary" id="saveKey">${s.saveKey}</button><button id="clearKey">${s.clearKey}</button><a id="keyLink" hidden>${s.getKey} ?</a></div>
+    <div class="muted" id="keyState"></div>
     <label class="row" for="apiModel">${s.model}</label>
     <div class="inline"><input type="text" id="apiModel" data-key="ai.apiModel" list="modelList" spellcheck="false"><button id="fetchBtn">${s.fetch}</button></div>
-    <datalist id="modelList"></datalist>
+    <div class="muted" id="apiModelsCount"></div><datalist id="modelList"></datalist>
     <label class="row" for="baseUrl">${s.baseUrl}</label><input type="text" id="baseUrl" data-key="ai.baseUrl" spellcheck="false">
+    <div class="muted"><a id="resetBaseUrl" hidden>${s.resetUrl}</a></div>
+    <div class="buttons"><button id="testProvider">${s.testConnection}</button></div>
+    <div class="muted" id="providerTest" role="status" aria-live="polite" hidden></div>
   </div>
   <div class="muted error" id="aiError" hidden></div>
 </details>
@@ -630,6 +690,8 @@ class SettingsPanel {
   <div class="muted" id="fbStatus" role="status" aria-live="polite"></div>
   <div class="muted badge-off" id="fbBadgeOffLine" hidden>${s.fbBadgeOff} &middot; <a id="fbProblemsEnable" role="button" tabindex="0">${s.fbProblemsEnable}</a></div>
 </details>
+<label class="check"><input type="checkbox" id="showReleaseNotes" data-key="notifications.releaseNotes">${s.releaseNotifications}</label>
+<div class="muted">${s.releaseNotificationsHint}</div>
 <footer><a data-command="translateAnywhere.openSurfaceSettings">${s.surfaces}</a><a data-command="translateAnywhere.openSettings">${s.allSettings}</a><a data-command="translateAnywhere.showLog">${s.log}</a><span class="muted end" id="version"></span></footer>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
@@ -766,6 +828,7 @@ function renderVocabulary(s) {
 }
 function render() {
   const s = state;
+  $('showReleaseNotes').checked = s.releaseNotifications !== false;
   $('releaseLine').hidden = !s.releaseLine;
   $('intDot').classList.toggle('on', s.integration.enabled);
   $('intText').textContent = s.integration.enabled ? S.active : S.off;
@@ -781,10 +844,12 @@ function render() {
   fill($('targetLanguage'), s.languages.map(l => [l.code, l.label]), s.targetLanguage);
   $('fullPageMode').value = s.fullPageMode;
   $('autoAI').checked = s.autoAI;
-  const engine = s.translationEngine || 'ai';
+  const engine = s.translationEngine || 'online';
   $('translationEngine').value = engine;
   $('autoAI').disabled = engine === 'offline';
   $('onlineSection').hidden = engine !== 'online';
+  $('onlineIntro').hidden = !(s.newUser && engine === 'online');
+  $('onlineIntro').textContent = S.onlineIntro;
   $('aiSection').hidden = engine !== 'ai';
   const onlineProvider = s.onlineProvider || 'google';
   $('onlineProvider').value = onlineProvider;
@@ -820,14 +885,22 @@ function render() {
     renderSpeed(s);
   } else {
     const d = s.providerDefaults;
-    $('keyState').textContent = s.hasKey ? '✓ ' + S.keySaved : d.keyOptional ? S.keyOptional : S.keyMissing;
+    $('keyState').textContent = s.hasKey ? S.keySaved + (s.keyHint ? ' ' + s.keyHint : '') : d.keyOptional ? S.keyOptional : S.keyMissing;
+    $('keyState').classList.toggle('ok', !!s.hasKey);
     $('keyState').classList.toggle('error', !s.hasKey && !d.keyOptional);
+    $('clearKey').hidden = !s.hasKey;
+    $('apiKeyOptional').textContent = d.keyOptional ? '(' + S.keyOptional + ')' : '';
     $('keyLink').hidden = !d.keyUrl;
     $('keyLink').dataset.url = d.keyUrl;
     if (document.activeElement !== $('apiModel')) $('apiModel').value = s.apiModel;
     $('apiModel').placeholder = d.model;
+    const models = s.apiModels || [];
+    $('modelList').replaceChildren(...models.map(m => option(m, m)));
+    $('apiModelsCount').textContent = models.length ? fmt(S.modelsCount, models.length) : '';
+    $('apiModelsCount').hidden = !models.length;
     if (document.activeElement !== $('baseUrl')) $('baseUrl').value = s.baseUrl;
-    $('baseUrl').placeholder = d.baseUrl || 'https://…/v1';
+    $('baseUrl').placeholder = d.baseUrl || 'https://?/v1';
+    $('resetBaseUrl').hidden = !s.baseUrl || s.baseUrl === d.baseUrl;
   }
   renderVocabulary(s);
   const dict = s.dictionary;
@@ -1084,6 +1157,28 @@ $('fbPost').addEventListener('click', () => {
 const closeConfirm = () => { $('fbConfirm').hidden = true; $('fbButtons').hidden = false; };
 $('fbConfirmNo').addEventListener('click', closeConfirm);
 $('fbConfirmYes').addEventListener('click', () => { closeConfirm(); sendFeedback('post'); });
+$('keyEye').addEventListener('click', () => {
+  const reveal = $('apiKeyInput').type === 'password';
+  $('apiKeyInput').type = reveal ? 'text' : 'password';
+  $('keyEye').title = $('keyEye').ariaLabel = reveal ? S.hideKey : S.showKey;
+});
+const saveApiKey = () => {
+  const key = $('apiKeyInput').value.trim();
+  if (!key) return $('apiKeyInput').focus();
+  vscode.postMessage({ type: 'setKey', provider: state.provider, key });
+  $('apiKeyInput').value = '';
+  $('apiKeyInput').type = 'password';
+};
+$('saveKey').addEventListener('click', saveApiKey);
+$('apiKeyInput').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); saveApiKey(); } });
+$('clearKey').addEventListener('click', () => vscode.postMessage({ type: 'clearKey', provider: state.provider }));
+$('resetBaseUrl').addEventListener('click', () => vscode.postMessage({ type: 'update', key: 'ai.baseUrl', value: '' }));
+$('testProvider').addEventListener('click', () => {
+  $('testProvider').disabled = true;
+  $('providerTest').hidden = false;
+  $('providerTest').textContent = S.testingConnection;
+  vscode.postMessage({ type: 'testProvider' });
+});
 $('keyLink').addEventListener('click', () => vscode.postMessage({ type: 'external', url: $('keyLink').dataset.url }));
 $('speedBtn').addEventListener('click', () => {
   $('speedBtn').disabled = true;
@@ -1120,6 +1215,8 @@ for (const input of document.querySelectorAll('[data-shortcut]')) {
 window.addEventListener('message', ({ data }) => {
   if (data.type === 'state') {
     state = data.state;
+    document.body.classList.add('ready');
+    document.body.removeAttribute('aria-busy');
     render();
     renderProblems(state.problems, state.problemBadgeEnabled !== false);
     $('aiError').hidden = true;
@@ -1140,6 +1237,14 @@ window.addEventListener('message', ({ data }) => {
     else if (!data.ok) feedbackStatus(data.cancelled ? S.fbNotPosted : '');
     else if (data.action === 'post') { feedbackStatus(fmt(S.fbPosted, data.number), data.url); $('feedbackText').value = ''; }
     else feedbackStatus(data.action === 'copy' ? S.fbCopied : data.copied ? S.fbOpenedCopied : S.fbOpened);
+  }
+  if (data.type === 'providerTest') {
+    $('testProvider').disabled = false;
+    $('providerTest').hidden = false;
+    const r = data.result || {};
+    $('providerTest').textContent = r.ok ? '? ' + r.elapsed + ' ms ? ' + r.model : r.error || 'Failed';
+    $('providerTest').classList.toggle('error', !r.ok);
+    $('providerTest').classList.toggle('ok', !!r.ok);
   }
   if (data.type === 'models') {
     $('fetchBtn').disabled = false;

@@ -1,9 +1,9 @@
 {
   "command.authorizeOnline": "Online-Übersetzungsdienst erlauben",
   "command.revokeOnline": "Online-Übersetzungsberechtigung widerrufen",
-  "config.translation.engine": "Engine für Wörterbuchlücken, Absätze und Seiten. Bestehende Installationen behalten KI. Wörterbuchtreffer bleiben in jedem Modus lokal. Jeder Online-Dienst benötigt eine separate lokale Zustimmung. [In der Seitenleiste wählen](command:translateAnywhere.openSidebar).",
+  "config.translation.engine": "Engine f?r W?rterbuchl?cken, Abs?tze und Seiten. Neuinstallationen starten mit Online (Google); bestehende Installationen behalten KI. Bestehende Installationen behalten KI. Wörterbuchtreffer bleiben in jedem Modus lokal. Jeder Online-Dienst benötigt eine separate lokale Zustimmung. [In der Seitenleiste wählen](command:translateAnywhere.openSidebar).",
   "config.engine.ai": "Vorhandenes VS Code-Modell oder KI-API verwenden.",
-  "config.engine.online": "Kostenlose öffentliche Online-Übersetzung ohne persönlichen API-Schlüssel (separate Zustimmung erforderlich).",
+  "config.engine.online": "Neuinstallationen verwenden nach einer eingebetteten Zustimmung Google ?bersetzer standardm??ig.",
   "config.engine.offline": "Nur lokales Wörterbuch, keine Online- oder KI-Übersetzung.",
   "config.online.provider": "AI Horde eignet sich am besten für kurze Textauswahlen. Freiwillige Worker erhalten den Text; Warteschlangen können das Gesamtlimit von 60 Sekunden überschreiten und die Qualität langer Texte kann schwanken. Keine vertraulichen Inhalte senden. Google nutzt einen inoffiziellen experimentellen Endpunkt, der ausfallen, blockiert oder begrenzt werden kann. MyMemory bietet eine dokumentierte anonyme API mit 5.000 Zeichen/Tag bzw. 50.000 mit optionaler Kontaktadresse und kann Segmente speichern oder teilen. Bei Fehlern wird nicht automatisch auf einen anderen Dienst gewechselt.",
   "config.online.modelId": "Modell für den kostenlosen AI-Horde-Online-Dienst. Leer = AI Horde wählt unter den fünf besten aktuell verfügbaren, übersetzungstauglichen Modellen. Auswahl und Aktualisierung in der Seitenleiste.",
@@ -74,5 +74,6 @@
   "command.openMarkdownAsText": "Markdown-Dateien standardmäßig als Text öffnen",
   "command.openSurfaceSettings": "Auswählen, wo übersetzt wird",
   "command.openSidebar": "Seitenleiste öffnen",
-  "config.feedback.problemBadge": "Zeigt ein Badge in Seitenleiste/Aktivit\u00e4tsleiste und \u00f6ffnet Feedback automatisch, wenn Translate Anywhere ein neues Erweiterungsproblem erfasst. Wenn deaktiviert, bleiben Probleme im Feedback passiv verf\u00fcgbar; es wird keine automatische Netzwerkanfrage gesendet."
+  "config.feedback.problemBadge": "Zeigt ein Badge in Seitenleiste/Aktivitätsleiste und öffnet Feedback automatisch, wenn Translate Anywhere ein neues Erweiterungsproblem erfasst. Wenn deaktiviert, bleiben Probleme im Feedback passiv verfügbar; es wird keine automatische Netzwerkanfrage gesendet.",
+  "config.notifications.releaseNotes": "Zeigt bei Funktionsversionen einmal eine Benachrichtigung rechts unten. Wenn deaktiviert, bleibt der ruhigere Versionshinweis in der Seitenleiste sichtbar und kann dort wieder aktiviert werden."
 }

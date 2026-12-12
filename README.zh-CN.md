@@ -82,6 +82,7 @@
 - **快捷键与用法**：录制新快捷键、**在示例页面上试一试**、设置 Markdown 默认以预览打开。点击小红点可调整大小、颜色、边框和形状，也可以换成自己的图片。
 - **翻译** 与 **AI 引擎**（或 **在线翻译**）：引擎、目标语言、全文翻译显示方式、服务商、公开社区模型、API Key 和可选 MyMemory 联系邮箱。
 - **生词本** 与 **离线词典**：收藏的条目及 CSV 导出；词典状态与本地文件选项。
+- **更新提示**：右下角版本提示可选 **以后不再显示**，也能在侧边栏底部重新开启；侧边栏顶部保留温和的版本说明。
 
 除 Secret Storage 中的值（API Key、可选 MyMemory 联系邮箱）和在线服务授权外，所有选项都是普通的 VS Code 设置项，可随设置同步。全部设置项和命令可在 VS Code 扩展页的 **功能**（Features）标签中查看。
 
@@ -91,8 +92,8 @@
 
 | 引擎 | 文本发送到 | 需要 | 适合 |
 | --- | --- | --- | --- |
-| **AI**（默认） | VS Code 语言模型，或你填写了 Key 的 AI 服务商 | GitHub Copilot 等 VS Code 模型，或一个 API Key | 句子和整页翻译质量最好。 |
-| **在线翻译** | AI Horde（免费社区 AI）、Google 翻译（实验性）或 MyMemory | 无需个人 API Key，只需授权一次 | 不想使用自己的 VS Code / 个人 AI 账号，又要在线翻译。 |
+| **AI** | VS Code 语言模型，或你填写了 Key 的 AI 服务商 | GitHub Copilot 等 VS Code 模型，或一个 API Key | 句子和整页翻译质量最好。 |
+| **在线翻译**（新用户默认；已有设置和原有默认行为保持不变） | AI Horde（免费社区 AI）、Google 翻译（实验性）或 MyMemory | 无需个人 API Key，只需授权一次 | 不想使用自己的 VS Code / 个人 AI 账号，又要在线翻译。 |
 | **仅离线** | 不发送 | 无 | 只查单词，或文本不能外发。 |
 
 <details>
@@ -100,13 +101,14 @@
 
 **VS Code 语言模型**（例如 GitHub Copilot）无需 Key。在侧边栏选择模型，列表与你所用的 Chat 模型选择器一致。第一次翻译时会请求模型使用授权；如果错过了提示，点击 **授权使用** 即可。在你选择模型之前，每次请求临时借用一个小而快的模型，并在结果旁注明。**测速** 会测量你的模型，并把适合翻译的标为 **推荐**；对高级模型的请求会计入 Copilot 高级请求额度。
 
-打开多个 VS Code 窗口时，翻译使用当前聚焦窗口的模型提供方。新版窗口会接管认证的共享翻译桥；如果旧版窗口无法交接，侧边栏会明确提示需要重载哪个窗口。
+打开多个 VS Code 窗口时，共享桥不依赖窗口焦点。原 owner 退出、冻结或运行旧构建时，其他窗口会通过三端口梯队、HMAC 挑战、独占锁和冷却安全接管；旧 owner 恢复后会主动退位。
 
-**API 服务商**：[OpenAI](https://platform.openai.com/api-keys)、[Anthropic Claude](https://console.anthropic.com/settings/keys)、[Google Gemini](https://aistudio.google.com/apikey)、[DeepSeek 深度求索](https://platform.deepseek.com/api_keys)、[阿里云通义千问](https://bailian.console.aliyun.com/?apiKey=1)、[月之暗面 Kimi](https://platform.moonshot.cn/console/api-keys)、[智谱 GLM](https://open.bigmodel.cn/usercenter/apikeys)、[硅基流动](https://cloud.siliconflow.cn/account/ak)、[OpenRouter](https://openrouter.ai/keys)、[Groq](https://console.groq.com/keys)、[Mistral AI](https://console.mistral.ai/api-keys)、Ollama（本地，无需 Key），以及适用于任何 OpenAI 兼容接口的 **自定义**（LM Studio、vLLM、各类中转/网关……）。
+**API 服务商**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、Zhipu、SiliconFlow、OpenRouter、Groq、Mistral、Ollama、**LM Studio** 和任何其他 OpenAI 兼容服务。
 
-- 每个服务商都有一个轻量的默认模型；点击 **获取列表** 加载其他模型，也可以直接输入任意模型名。
-- **API 地址** 用于代理、国际站或自建网关；「自定义」必须填写。
-- API Key 按服务商分别保存在 VS Code 加密的 [Secret Storage](https://code.visualstudio.com/api/references/vscode-api#SecretStorage) 中，不写入 `settings.json`，也不随设置同步。
+- 所有配置都在侧边栏内完成：密码框支持显示/隐藏、保存/清除；保存后仅显示最后 4 位掩码，输入框会立即清空，Enter 也可保存。Key 只保存在 VS Code 加密的 Secret Storage 中。
+- 每个服务商分别记住模型和 API 地址；切换后会自动恢复，**恢复默认地址** 可清除覆盖值。
+- 每个服务商每次会话最多自动获取一次模型列表，点 **刷新** 可重新获取，也可手工输入任意 ID。**测试连接** 以 15 秒超时做一次小翻译。
+- **Codex、Claude Code 及其他 Agent 扩展不能直接选作翻译模型**：只有通过 `vscode.lm` 注册了语言模型时才可用；仅注册 Agent/Chat Session 不会出现在语言模型 API 中。
 
 </details>
 
@@ -116,7 +118,7 @@
 - **AI Horde（免费社区 AI）** 更适合短选段。它提供公开匿名接口和实时模型列表，直接选 **最佳可用模型** 最省事。文本会发送给志愿者 Worker；排队可能超过含等待时间在内的 60 秒上限，长段落质量也不稳定。请勿用于机密文本或源码，不会使用你的个人模型、Copilot 额度或 API Key。
 - **Google 翻译（实验性）** 使用非正式接口，随时可能失效；公司代理网络下常被拦截。
 - **MyMemory** 是正式的匿名接口，每天 5,000 字符；可选联系邮箱仅保存在 VS Code Secret Storage，可按其公开规则提高到每天 50,000 字符。
-- 每个服务首次使用时需在本机授权一次，可随时撤销。AI 模式下找不到模型时，扩展会主动询问是否改用在线翻译。
+- 每项服务需要一次明确授权。弹窗和段落内会出现**允许并翻译**卡片，点击后自动重试，**其他引擎…** 会打开侧边栏。
 - 详情、隐私与限制：[docs/ONLINE-TRANSLATION.md](docs/ONLINE-TRANSLATION.md)（英文）。
 
 </details>
@@ -142,7 +144,8 @@ VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markd
 - **修改的文件**：`workbench.desktop.main.js` 和 `workbench.html`、Agents 窗口的 `sessions.desktop.main.js` 和 `sessions.html`（如有），以及共享 Webview 的 `index.html`。`product.json` 始终逐字节保持原样，因此旧 Chat renderer 和新集成 renderer 可以安全并存。内嵌浏览器翻译由渲染器通过 VS Code 现有 BrowserView/CDP 服务运行在独立隔离世界中。新集成不会修改 `mainImpl.js` 或 `preload-browserView.js`；升级时会还原其中可能存在的旧补丁。
 - **可还原**：原始文件逐字节备份，修改以原子方式进行，绝不覆盖被他人改动过的文件。**禁用并恢复** 会立即停止集成并恢复磁盘；新打开的 Webview/窗口已经是干净状态。已经加载的 renderer 只剩惰性代码，可等 Chat/Agent 空闲后再重载卸载，不需要完整退出整个应用。
 - **侧边栏防故障**：启用集成后，本扩展自包含的侧边栏使用 VS Code 的无 Service Worker 模式。其他 Webview（Markdown 预览、Release Notes 和其他扩展）保持 VS Code 原生的加载路径与样式，不做任何改动。
-- **更新后自动恢复**：VS Code 更新后自动重新应用集成。Webview 页面只需重开；Chat 和设置页在新窗口或重载后的 renderer 中生效。内嵌浏览器会自动发现页面、后续导航和 iframe；通常只需重载受影响页面，不必重启 VS Code 主进程。
+- **最后一次界面更新重载**：1.1 安装稳定加载器后需要重载一次。后续仅 UI runtime 的更新会从本机认证桥下载、验证 HMAC 签名，再通过 Blob module 原地热替换；旧的内置 runtime 始终作为回退。只有 Blob 导入被 CSP/Trusted Types 阻止时才会要求重载。VS Code 自身的扩展宿主重启仍遵循正常机制。
+- **自动重启提示**：若 VS Code 提供 `extensions.autoRestart`，1.1 提示可按一次启用；扩展绝不会静默修改设置。
 - **仅在必要时请求管理员权限**：如果你对安装目录没有写权限，每次修改会请求一次确认（UAC、macOS 密码对话框或 polkit）。不会创建服务或常驻的提权进程。
 - **卸载**钩子会恢复原文件。新窗口和新 Webview 会使用原版；已受影响的旧窗口可等手头工作结束后再重载。如果启用时需要管理员确认，请先点击 **禁用并恢复** 再卸载。
 

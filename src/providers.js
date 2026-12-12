@@ -15,6 +15,7 @@ const PROVIDERS = {
   groq: { label: 'Groq', api: 'openai', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.1-8b-instant', keyUrl: 'https://console.groq.com/keys' },
   mistral: { label: 'Mistral AI', api: 'openai', baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-small-latest', keyUrl: 'https://console.mistral.ai/api-keys' },
   ollama: { label: 'Ollama (local)', api: 'openai', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:3b', keyOptional: true },
+  lmstudio: { label: 'LM Studio (local)', api: 'openai', baseUrl: 'http://localhost:1234/v1', model: 'local-model', keyOptional: true },
   custom: { label: 'Custom (OpenAI-compatible)', api: 'openai', baseUrl: '', model: '', keyOptional: true }
 };
 const MAX_OUTPUT = 6000;
@@ -89,7 +90,7 @@ async function* sseData(body) {
  * @param {{provider: object, apiKey?: string, text: string, mode?: string, language: string,
  *          onDelta?: (s: string) => void, signal?: AbortSignal, fetchImpl?: typeof fetch}} options
  */
-async function translateWithProvider({ provider, apiKey = '', text, mode = 'selection', language, onDelta, signal, fetchImpl = fetch }) {
+async function translateWithProvider({ provider, apiKey = '', text, mode = 'selection', language, onDelta, signal, fetchImpl = fetch, maxTokens = 2048 }) {
   if (!apiKey && !provider.keyOptional) {
     throw new Error(`${provider.label}: no API key yet. Run "Translate Anywhere: Set API Key".`);
   }
@@ -98,8 +99,8 @@ async function translateWithProvider({ provider, apiKey = '', text, mode = 'sele
   const anthropic = provider.api === 'anthropic';
   const url = `${provider.baseUrl}/${anthropic ? 'messages' : 'chat/completions'}`;
   const body = anthropic
-    ? { model: provider.model, max_tokens: 2048, stream: true, system, messages: [{ role: 'user', content: user }] }
-    : { model: provider.model, stream: true, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
+    ? { model: provider.model, max_tokens: maxTokens, stream: true, system, messages: [{ role: 'user', content: user }] }
+    : { model: provider.model, max_tokens: maxTokens, stream: true, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
   const response = await fetchImpl(url, { method: 'POST', headers: headersFor(provider, apiKey), body: JSON.stringify(body), signal });
   if (!response.ok) throw await failure(provider, response);
   let translation = '';
