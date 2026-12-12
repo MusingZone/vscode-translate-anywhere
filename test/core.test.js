@@ -1522,6 +1522,31 @@ test('model state reads current Chat visibility read-only, including live SQLite
   }
 });
 
+test('model state never locks a rollback-journal state database that VS Code is writing', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-model-lock-'));
+  const file = path.join(folder, 'state.vscdb');
+  // Stands in for VS Code: state.vscdb uses the default rollback journal, where readers block commits.
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)');
+    const write = db.prepare('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)');
+    write.run('chat.userSelectedSessionType', 'local');
+    assert.equal(models.readStoredModels(file).sessionType, 'local');
+
+    db.exec('BEGIN EXCLUSIVE');
+    write.run('chat.userSelectedSessionType', 'agent-host-copilotcli');
+    assert.ok(fs.existsSync(`${file}-journal`), 'the uncommitted write keeps a hot journal');
+    assert.equal(models.readStoredModels(file).sessionType, 'local', 'a write in progress keeps the last good values instead of failing');
+    db.exec('COMMIT');
+    assert.equal(models.readStoredModels(file).sessionType, 'agent-host-copilotcli', 'the committed value is read afterwards');
+    assert.deepEqual(fs.readdirSync(folder).sort(), ['state.vscdb'], 'no lock, journal or copy is left beside the database');
+  } finally {
+    db.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('sidebar visibility polling notices changes even when another caller already refreshed the cache', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/extension.js'), 'utf8');
   const start = source.indexOf("  let sidebarVisibility = '';");

@@ -1,6 +1,11 @@
 'use strict';
 // Choosing and timing language models and reading profile visibility, without the VS Code API.
 
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
 // Value of translateAnywhere.ai.modelId written by versions before 0.6.5, which had an "Auto" choice.
 const LEGACY_AUTO_MODEL = '@auto';
 // Copilot's "auto" router (and SDK Chat's Copilot Fusion) picks a model per request, possibly one the user hid.
@@ -83,17 +88,56 @@ const STORED_KEYS = {
   sessionType: 'chat.userSelectedSessionType'
 };
 
-// Reads the keys from the first database that has each one. The profile database comes first; the
-// application database follows because the Agents window keeps model preferences in application scope.
-function readStoredModels(files) {
+// VS Code keeps state.vscdb in rollback-journal mode. There, even a read-only SQLite connection holds a SHARED lock
+// that makes VS Code's own commit fail with SQLITE_BUSY, which has been seen to close the whole application. So the
+// live files are never opened with SQLite: their bytes are copied (plain reads take no SQLite locks, which sit
+// beyond the first gigabyte) and the copy is queried. A copy taken while VS Code writes is retried, and when VS Code
+// stays busy the last good result is kept.
+const SNAPSHOT_ATTEMPTS = 3;
+// Unchanged files are not read again, but at least this often in case a write kept the same size and timestamp.
+const STORED_MAX_AGE_MS = 60000;
+let storedCache = { key: '', signature: '', at: 0, stored: undefined };
+
+function statPart(file) {
+  try {
+    const stat = fs.statSync(file);
+    return { size: stat.size, mtime: stat.mtimeMs };
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+const partText = part => part ? `${part.size}:${part.mtime}` : '-';
+function fileSignature(file) {
+  return [file, file + '-wal', file + '-journal'].map(name => partText(statPart(name))).join('|');
+}
+
+function busyError(file) {
+  const error = new Error(`${path.basename(file)} is being written by VS Code`);
+  error.code = 'SQLITE_BUSY';
+  return error;
+}
+
+// A consistent copy of the database and its write-ahead log, or a SQLITE_BUSY error while a write is in progress.
+function snapshotDatabase(file) {
+  for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt++) {
+    const before = fileSignature(file);
+    if (statPart(file + '-journal')?.size) continue;
+    const main = fs.readFileSync(file);
+    let wal;
+    try { wal = fs.readFileSync(file + '-wal'); } catch (error) { if (error.code !== 'ENOENT') continue; }
+    if (fileSignature(file) === before) return { main, wal };
+  }
+  throw busyError(file);
+}
+
+function querySnapshot(snapshot, stored) {
   const { DatabaseSync } = require('node:sqlite');
-  const stored = {};
-  for (const file of [].concat(files)) {
-    let db;
-    try { db = new DatabaseSync(file, { readOnly: true }); } catch (error) {
-      if (file === [].concat(files)[0]) throw error;
-      continue;
-    }
+  const copy = path.join(os.tmpdir(), `translate-anywhere-state-${process.pid}-${crypto.randomBytes(6).toString('hex')}.vscdb`);
+  try {
+    fs.writeFileSync(copy, snapshot.main);
+    if (snapshot.wal?.length) fs.writeFileSync(copy + '-wal', snapshot.wal);
+    const db = new DatabaseSync(copy);
     try {
       const query = db.prepare('SELECT value FROM ItemTable WHERE key = ?');
       for (const [name, key] of Object.entries(STORED_KEYS)) {
@@ -102,8 +146,35 @@ function readStoredModels(files) {
         if (value !== undefined && value !== null) stored[name] = value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : value;
       }
     } finally { db.close(); }
+  } finally {
+    for (const suffix of ['', '-wal', '-shm', '-journal']) fs.rmSync(copy + suffix, { force: true });
   }
-  return stored;
+}
+
+// Reads the keys from the first database that has each one. The profile database comes first; the
+// application database follows because the Agents window keeps model preferences in application scope.
+function readStoredModels(files, { now = Date.now() } = {}) {
+  const list = [].concat(files);
+  const key = list.join('\n');
+  const signature = list.map(fileSignature).join('\n');
+  const cached = storedCache.key === key ? storedCache : undefined;
+  if (cached && cached.signature === signature && now - cached.at < STORED_MAX_AGE_MS) return { ...cached.stored };
+  const stored = {};
+  try {
+    for (const file of list) {
+      let snapshot;
+      try { snapshot = snapshotDatabase(file); } catch (error) {
+        if (error.code === 'SQLITE_BUSY' || file === list[0]) throw error;
+        continue;
+      }
+      querySnapshot(snapshot, stored);
+    }
+  } catch (error) {
+    if (error.code === 'SQLITE_BUSY' && cached) return { ...cached.stored };
+    throw error;
+  }
+  storedCache = { key, signature, at: now, stored };
+  return { ...stored };
 }
 
 // SDK Chat harnesses (e.g. "agent-host-copilotcli") list Copilot models under their own identifiers, each with
