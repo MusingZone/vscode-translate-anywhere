@@ -143,11 +143,15 @@ VS Code gives extensions no API to read selections or draw popups inside Chat, R
 3. **Or postpone:** choose **Not now**. Newly opened webviews already use the updated files; Chat, Settings and Agents need a later reload or a fresh window.
 
 - **Files changed:** `workbench.desktop.main.js` and `workbench.html`, the Agents window's `sessions.desktop.main.js` and `sessions.html` (where present), and the shared webview `index.html`. `product.json` is never changed.
+- **Local bridge:** the injected UI communicates with the extension host over loopback. Requests require a per-installation token and an origin check; if the serving window closes or becomes unresponsive, another window can take over.
+- **Integrated browser:** translation runs in an isolated browser context and uses a restricted relay through VS Code's BrowserView service. The page itself does not receive the bridge token.
 - **Reversible:** originals are backed up byte for byte, patches are applied atomically, and files changed by anyone else are never overwritten. **Disable & Restore** turns the integration off immediately and restores the files; reload open windows whenever it suits you.
 - **Updates without reloading:** later interface updates are verified and applied in place while VS Code is idle. A reload is requested only when that is not possible.
 - **Survives VS Code updates:** the integration is reapplied automatically after VS Code updates itself.
 - **Administrator rights only when needed:** if you cannot write to the installation folder, each change asks once for confirmation (UAC, the macOS password dialog or polkit). No service or background elevated process is created.
 - **Uninstalling** restores the files. If enabling needed administrator confirmation, click **Disable & Restore** before uninstalling.
+
+For the bridge authentication and security details, see [SECURITY.md](SECURITY.md).
 
 <details>
 <summary><b>Requirements</b></summary>

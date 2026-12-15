@@ -1137,7 +1137,8 @@ test('release notes extract the current version and its matching changelog secti
   assert.match(notes, new RegExp(`^# Translate Anywhere ${version.replaceAll('.', '\\.')}`, 'm'));
   assert.match(notes, /^### (Added|Changed|Fixed|Security)$/m, 'the current section has at least one release category');
   assert.doesNotMatch(notes, /^## \[/m, 'only the current section is included');
-  assert.match(notes, /VSIX matching your platform/);
+  assert.ok(notes.includes(`Not sure which VSIX to download? Choose \`vscode-translate-anywhere-offline-${version}.vsix\``));
+  assert.match(notes, /works on every platform and includes the dictionaries/);
 });
 
 test('bridge vocabulary route and AI mode passthrough', async () => {

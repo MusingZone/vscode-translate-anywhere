@@ -19,7 +19,7 @@ process.stdout.write([
   '',
   '---',
   '',
-  'Install the VSIX matching your platform. The `offline` package works on every platform and bundles the dictionaries.',
+  `Not sure which VSIX to download? Choose \`vscode-translate-anywhere-offline-${version}.vsix\`: it works on every platform and includes the dictionaries. For a smaller download, choose the VSIX matching your platform.`,
   '',
   `Full release history: [CHANGELOG.md](https://github.com/MusingZone/vscode-translate-anywhere/blob/v${version}/CHANGELOG.md)`,
   ''

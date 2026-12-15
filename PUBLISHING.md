@@ -170,6 +170,7 @@ This creates eight files in `dist/`:
 | `vscode-translate-anywhere-offline-<ver>.vsix` | ≈ 18 MB | GitHub Release only (universal, both dictionaries bundled) |
 
 Options are `--target win32-x64`, `--lite-only` and `--offline-only`. Arguments after `--` are passed to vsce.
+Release notes recommend the universal offline package when users are unsure which VSIX to choose.
 
 Test locally with `code --install-extension dist\vscode-translate-anywhere-win32-x64-<ver>.vsix --force`.
 
