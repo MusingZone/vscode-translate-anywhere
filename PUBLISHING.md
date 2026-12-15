@@ -142,7 +142,7 @@ Use GitHub's [custom domain configuration guide](https://docs.github.com/en/page
 - [ ] UI tests pass (optional, need Playwright and Chrome):
   - `python tools/ui-dom-test.py`, which tests the injected runtime;
   - `python tools/panel-test.py` with no flag, `--zh` and `--de`, which test the sidebar under its CSP.
-- [ ] Screenshots are refreshed if the UI changed: `python tools/screenshots.py` writes `docs/images/en` and `docs/images/zh-CN`.
+- [ ] Screenshots are refreshed if the UI changed: `python tools/screenshots.py` writes `docs/images/en` and `docs/images/zh-CN`, including the README gallery tiles in `gallery/` (`--gallery-only` rebuilds just the tiles). GitHub and the Marketplace strip README CSS, so check gallery layout changes with GitHub's renderer (`gh api -X POST markdown`), not a hand-styled preview.
 - [ ] Manual check on the latest VS Code Stable:
   1. Enable the integration and reload.
   2. Select and hover in Chat, Markdown preview, Release Notes, Settings and an extension details page.

@@ -3,7 +3,10 @@
 The pages are VS Code-styled demo pages and the bridge is mocked with canned translations, so the
 images are reproducible and contain no personal data. Output: docs/images/<lang>/*.png|gif.
 
-Usage: py -3.13 tools/screenshots.py [--scenes-only]  (needs node on PATH for the sidebar shot)
+The README gallery tiles (docs/images/<lang>/gallery/) are built from the scene shots. GitHub and the
+Marketplace strip README CSS, so the gap, rounded corners and caption are drawn into each tile.
+
+Usage: py -3.13 tools/screenshots.py [--scenes-only | --gallery-only]  (needs node on PATH for the sidebar shot)
 """
 import io
 import json
@@ -12,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -482,6 +485,35 @@ def render_scenes(browser, lang, out):
         page.close()
 
 
+GALLERY_CAPTIONS = {
+    "en": {"chat-agents": "Chat & Agents", "markdown-preview": "Markdown preview",
+           "integrated-browser": "Integrated browser", "pdf-viewer": "PDF viewer"},
+    "zh-cn": {"chat-agents": "Chat 与 Agents", "markdown-preview": "Markdown 预览",
+              "integrated-browser": "内嵌浏览器", "pdf-viewer": "PDF 查看器"},
+}
+
+
+def gallery_tiles(lang, out):
+    fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    font = ImageFont.truetype(str(fonts / ("msyhbd.ttc" if lang.startswith("zh") else "seguisb.ttf")), 28)
+    pad, radius, supersample = 18, 14, 3
+    (out / "gallery").mkdir(exist_ok=True)
+    for name, caption in GALLERY_CAPTIONS[lang].items():
+        shot = Image.open(out / f"scene-{name}.png").convert("RGBA")
+        w, h = shot.size
+        mask = Image.new("L", (w * supersample, h * supersample), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, mask.width - 1, mask.height - 1], radius * supersample, fill=255)
+        shot.putalpha(mask.resize(shot.size, Image.LANCZOS))
+        # Transparent side padding becomes the gap between two tiles; the mid-grey caption and outline
+        # stay readable on both GitHub's light and dark themes.
+        tile = Image.new("RGBA", (w + 2 * pad, h + 52), (0, 0, 0, 0))
+        tile.alpha_composite(shot, (pad, 0))
+        draw = ImageDraw.Draw(tile)
+        draw.rounded_rectangle([pad, 0, pad + w - 1, h - 1], radius, outline=(128, 140, 152, 110), width=2)
+        draw.text((pad + 4, h + 12), caption, font=font, fill=(118, 131, 144, 255))
+        tile.save(out / "gallery" / f"scene-{name}.png", optimize=True)
+
+
 def sidebar(lang, out):
     args = [sys.executable, str(ROOT / "tools" / "panel-test.py"), "--screenshot", str(out / "sidebar.png")]
     if lang.startswith("zh"):
@@ -493,22 +525,28 @@ def sidebar(lang, out):
 
 
 def main():
-    if any(arg != "--scenes-only" for arg in sys.argv[1:]):
-        raise SystemExit("Usage: screenshots.py [--scenes-only]")
-    scenes_only = "--scenes-only" in sys.argv[1:]
+    args = sys.argv[1:]
+    if len(args) > 1 or any(arg not in ("--scenes-only", "--gallery-only") for arg in args):
+        raise SystemExit("Usage: screenshots.py [--scenes-only | --gallery-only]")
+    scenes_only = "--scenes-only" in args
     targets = [("en", ROOT / "docs" / "images" / "en"), ("zh-cn", ROOT / "docs" / "images" / "zh-CN")]
+    if "--gallery-only" in args:
+        for lang, out in targets:
+            gallery_tiles(lang, out)
+        return
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="chrome", headless=True)
         for lang, out in targets:
             if not scenes_only:
                 render(browser, lang, out)
             render_scenes(browser, lang, out)
+            gallery_tiles(lang, out)
         browser.close()
     if not scenes_only:
         for lang, out in targets:
             sidebar(lang, out)
     for _, out in targets:
-        for f in sorted(out.iterdir()):
+        for f in sorted(p for p in out.rglob("*") if p.is_file()):
             print(f"{f.relative_to(ROOT)}  {f.stat().st_size / 1024:.0f} KB")
 
 

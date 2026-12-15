@@ -6,11 +6,11 @@
 
 划选文字后悬停在小红点上，或按快捷键翻译段落和整页。支持 **Chat 与 Agents**、**Markdown 预览**、**内嵌浏览器**（包括本地 HTML）等内置页面，以及 **PDF 查看器**等其他扩展的视图。
 
-- **单词**：英、德语单词可通过离线词典查询中文释义。
+- **单词**：英文单词可通过离线英汉词典查询中文释义。
 - **句子和整页**：使用 AI 模型或免费在线翻译。可填写自己的 API Key、使用 GitHub Copilot 等 VS Code 模型，也可使用无需个人 Key 的在线服务。仅离线模式只查单词，不发送文本。
 - **不打扰代码编辑器**：写代码时不会触发翻译。
 
-[开始使用](#界面集成的工作原理) · [查看使用场景](#使用场景) · [选择翻译引擎](#翻译引擎)
+[开始使用](#设置侧边栏) · [查看使用场景](#使用场景) · [选择翻译引擎](#翻译引擎)
 
 <picture><img src="docs/images/zh-CN/demo.gif" alt="查单词、翻译句子、段落和整页" width="100%"></picture>
 
@@ -24,7 +24,7 @@
 - **其他扩展也能翻**：支持扩展的 Webview，包括仪表盘、侧边栏视图和自定义编辑器。PDF 中可选文字可以划词查询；不可见文字层不做原位翻译。
 - **翻译引擎任你选**：使用 AI、免费在线服务或仅离线词典，见[翻译引擎](#翻译引擎)。
 - **Markdown 默认预览**：在侧边栏一键让 `.md` 文件默认以渲染后的预览打开，再点一次即可撤销。
-- **多语言**：支持翻译成 20 种语言；界面提供英文、简体中文和德文，默认跟随 VS Code。
+- **多语言**：支持翻译成 20 种语言；界面语言跟随 VS Code。
 
 以上是默认快捷键，均可在[侧边栏](#设置侧边栏)中修改。
 
@@ -55,7 +55,7 @@
 | **Alt+W** | 翻译或恢复当前所在的整个页面。 |
 
 - **在侧边栏修改**：在 **快捷键与用法** 中点击按键框，按下新的组合键即可，例如 `Ctrl+Shift+Y`、`F8`；按退格键关闭该快捷键。快捷键由页面内部处理，因此不会出现在 VS Code 的「键盘快捷方式」编辑器中。
-- **Alt+Z** 作用于鼠标指向的段落；全文翻译由页面内快捷键（默认 **Alt+W**，非命令面板命令）触发，只作用于你最近点击或聚焦的单个窗格，不会波及其他编辑器组、侧边栏或 Webview。对于工作台窗格，焦点移到外部命令界面（命令面板、菜单或窗口/标题栏工具栏）时仍会保留该窗格作为 **Alt+W** 目标，而点击另一个窗格内部的工具栏或标签页会切换到该窗格；跨源 Webview（Markdown 预览、Release Notes、其他扩展 Webview）在自身框架内处理 **Alt+W**，焦点位于工作台命令界面时无法远程切换，需先点回 Webview 内部。在其他位置按键保持 VS Code 原有功能（例如 `Alt+Z` 在编辑器中仍是切换自动换行）。macOS 上 Option 键即 Alt。
+- **Alt+Z** 作用于鼠标指向的段落；**Alt+W** 只作用于你最近点击的窗格，Markdown 预览、Release Notes 和扩展 Webview 需先点进其内部。在其他位置按键保持 VS Code 原有功能（例如 `Alt+Z` 在编辑器中仍是切换自动换行）。macOS 上 Option 键即 Alt。
 - 需要 AI 或在线翻译引擎；仅离线模式只能查单词。
 - **仅译文** 原地替换文字，链接、行内代码、图标和按钮仍是页面原有的元素，照常可用；**原文译文对照** 在每段下方加一份译文。
 - 代码块、输入框以及已经是目标语言的文字不会翻译。段落滚动进入视野时才翻译，之后新出现的内容也会自动翻译。
@@ -64,31 +64,15 @@
 
 ## 使用场景
 
-从 Chat 回答到 PDF，阅读和翻译始终在同一个页面。点击图片可查看原图。
+<p>
+<a href="https://github.com/MusingZone/vscode-translate-anywhere/blob/main/docs/images/zh-CN/scene-chat-agents.png"><img src="docs/images/zh-CN/gallery/scene-chat-agents.png" width="49%" alt="Chat 与 Agents：划选句子并查看译文"></a>
+<a href="https://github.com/MusingZone/vscode-translate-anywhere/blob/main/docs/images/zh-CN/scene-markdown-preview.png"><img src="docs/images/zh-CN/gallery/scene-markdown-preview.png" width="49%" alt="Markdown 预览：原位翻译段落"></a>
+</p>
 
-### Chat 与 Agents
-
-划选回答中的句子，在对话旁直接查看译文。
-
-[![示例 Chat 回答中划选句子并显示翻译弹窗](docs/images/zh-CN/scene-chat-agents.png)](docs/images/zh-CN/scene-chat-agents.png)
-
-### Markdown 预览
-
-在原处翻译段落，同时保留原文。
-
-[![示例 Markdown 预览中的原位段落翻译](docs/images/zh-CN/scene-markdown-preview.png)](docs/images/zh-CN/scene-markdown-preview.png)
-
-### 内嵌浏览器
-
-不离开 VS Code，阅读并翻译本地 HTML 和网页。
-
-[![示例内嵌浏览器本地 HTML 页面及翻译弹窗](docs/images/zh-CN/scene-integrated-browser.png)](docs/images/zh-CN/scene-integrated-browser.png)
-
-### PDF 查看器
-
-查询可选文字；不可见文字层不做原位翻译。
-
-[![示例 PDF 查看器中划选单词并显示词典弹窗](docs/images/zh-CN/scene-pdf-viewer.png)](docs/images/zh-CN/scene-pdf-viewer.png)
+<p>
+<a href="https://github.com/MusingZone/vscode-translate-anywhere/blob/main/docs/images/zh-CN/scene-integrated-browser.png"><img src="docs/images/zh-CN/gallery/scene-integrated-browser.png" width="49%" alt="内嵌浏览器：翻译本地 HTML 页面中的选中文字"></a>
+<a href="https://github.com/MusingZone/vscode-translate-anywhere/blob/main/docs/images/zh-CN/scene-pdf-viewer.png"><img src="docs/images/zh-CN/gallery/scene-pdf-viewer.png" width="49%" alt="PDF 查看器：划选单词并查看离线释义"></a>
+</p>
 
 ## 设置侧边栏
 
@@ -100,7 +84,7 @@
 - **快捷键与用法**：录制新快捷键、**在示例页面上试一试**、设置 Markdown 默认以预览打开。点击小红点可调整大小、颜色、边框和形状，也可以换成自己的图片。
 - **翻译** 与 **AI 引擎**（或 **在线翻译**）：引擎、目标语言、全文翻译显示方式、服务商、公开社区模型、API Key 和可选 MyMemory 联系邮箱。
 - **生词本** 与 **离线词典**：收藏的条目及 CSV 导出；词典状态与本地文件选项。
-- **更新提示**：补丁版本静默更新；只有大/功能版本在右下角汇总一次期间最重要的小版本变化，可选 **以后不再显示** 并从侧边栏底部重新开启；同一份精简说明也会温和显示在侧边栏顶部。
+- **更新提示**：小修复静默更新；功能版本发布时汇总一次主要变化，可选 **以后不再显示** 关闭。
 
 除 Secret Storage 中的值（API Key、可选 MyMemory 联系邮箱）和在线服务授权外，所有选项都是普通的 VS Code 设置项，可随设置同步。全部设置项和命令可在 VS Code 扩展页的 **功能**（Features）标签中查看。
 
@@ -111,7 +95,7 @@
 | 引擎 | 文本发送到 | 需要 | 适合 |
 | --- | --- | --- | --- |
 | **AI** | VS Code 语言模型，或你填写了 Key 的 AI 服务商 | GitHub Copilot 等 VS Code 模型，或一个 API Key | 句子和整页翻译质量最好。 |
-| **在线翻译**（新用户默认；已有设置和原有默认行为保持不变） | AI Horde（免费社区 AI）、Google 翻译（实验性）或 MyMemory | 无需个人 API Key，只需授权一次 | 不想使用自己的 VS Code / 个人 AI 账号，又要在线翻译。 |
+| **在线翻译**（默认） | AI Horde（免费社区 AI）、Google 翻译（实验性）或 MyMemory | 无需个人 API Key，只需授权一次 | 不想使用自己的 VS Code / 个人 AI 账号，又要在线翻译。 |
 | **仅离线** | 不发送 | 无 | 只查单词，或文本不能外发。 |
 
 <details>
@@ -119,7 +103,7 @@
 
 **VS Code 语言模型**（例如 GitHub Copilot）无需 Key。在侧边栏选择模型，列表与你所用的 Chat 模型选择器一致。第一次翻译时会请求模型使用授权；如果错过了提示，点击 **授权使用** 即可。在你选择模型之前，每次请求临时借用一个小而快的模型，并在结果旁注明。**测速** 会测量你的模型，并把适合翻译的标为 **推荐**；对高级模型的请求会计入 Copilot 高级请求额度。
 
-打开多个 VS Code 窗口时，共享桥不依赖窗口焦点。原 owner 退出、冻结或运行旧构建时，其他窗口会检查整个三端口梯队，通过 HMAC 挑战、独占锁和冷却安全接管。请求超时后会为后续操作选出已验证的替代 owner；只有只读请求或明确的 `503 moved` 响应才会自动重放，避免翻译或生词本操作重复执行。旧 owner 恢复后会主动退位。
+打开多个 VS Code 窗口时，即使某个窗口关闭或长时间无响应，其他窗口也会自动接管，翻译不中断。
 
 **API 服务商**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、Zhipu、SiliconFlow、OpenRouter、Groq、Mistral、Ollama、**LM Studio** 和任何其他 OpenAI 兼容服务。
 
@@ -136,7 +120,7 @@
 - **AI Horde（免费社区 AI）** 更适合短选段。它提供公开匿名接口和实时模型列表，直接选 **最佳可用模型** 最省事。文本会发送给志愿者 Worker；排队可能超过含等待时间在内的 60 秒上限，长段落质量也不稳定。请勿用于机密文本或源码，不会使用你的个人模型、Copilot 额度或 API Key。
 - **Google 翻译（实验性）** 使用非正式接口，随时可能失效；公司代理网络下常被拦截。
 - **MyMemory** 是正式的匿名接口，每天 5,000 字符；可选联系邮箱仅保存在 VS Code Secret Storage，可按其公开规则提高到每天 50,000 字符。
-- 每项服务需要一次明确授权。弹窗和段落内会出现**允许并翻译**卡片，点击后自动重试，**其他引擎…** 会打开侧边栏。
+- 每项服务在本机只需授权一次，之后可随时撤销。在弹窗或段落下方点击 **允许并翻译**，随后会自动重试翻译。
 - 详情、隐私与限制：[docs/ONLINE-TRANSLATION.md](docs/ONLINE-TRANSLATION.md)（英文）。
 
 </details>
@@ -145,10 +129,8 @@
 <summary><b>离线词典</b></summary>
 
 - **英译中**：[ECDICT](https://github.com/skywind3000/ECDICT)，约 77 万词条（15 MB）。
-- **德译中**：基于 [HanDeDict](https://handedict.zydeo.net/) 整理，约 13 万词条（3 MB），首次查德语单词时下载。
 - 词典只提供中文释义；其他目标语言使用所选引擎。
 - 首次使用时自动下载一次，并用 SHA-256 校验。无法联网时，可从 [GitHub Releases](https://github.com/MusingZone/vscode-translate-anywhere/releases) 安装 `vscode-translate-anywhere-offline-<版本>.vsix`，或在侧边栏点击 **选择文件…** 使用本地 `dictionary.json.gz`。网络受限时，可把 `translateAnywhere.dictionary.downloadUrl` 设为内网镜像。
-- 词典加载期间，保持打开的离线或手动翻译弹窗会在词典就绪后自动更新；自动在线/AI 翻译仍使用所选引擎和原有授权。
 
 </details>
 
@@ -157,16 +139,15 @@
 VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markdown 预览中读取选区、绘制弹窗的 API。因此**在你同意后**，扩展会向 VS Code 自身的界面文件加入一小段脚本。点击侧边栏的 **启用 / 修复** 或欢迎通知里的 **启用…**。整个过程由用户决定，且不会自动重载：
 
 1. **推荐选择**：等当前 Chat/Agent 回合结束后点 **立即重载（推荐）**，让当前窗口所有支持页面完整生效。提示会简短说明：若仍有回合在运行，重载可能中断。
-2. **现在不方便中断时**：选 **改用新窗口**。同一工作区会在新 renderer 中打开，而当前 Chat 继续不受影响。
+2. **现在不方便中断时**：选 **改用新窗口**。同一工作区会在新窗口中打开，而当前 Chat 继续不受影响。
 3. **也可先不处理**：选 **暂不处理**。新打开的 Webview 已会使用新文件；Chat、设置页和 Agents 仍需稍后重载当前窗口或打开新窗口。
 
-- **修改的文件**：`workbench.desktop.main.js` 和 `workbench.html`、Agents 窗口的 `sessions.desktop.main.js` 和 `sessions.html`（如有），以及共享 Webview 的 `index.html`。`product.json` 始终逐字节保持原样，因此旧 Chat renderer 和新集成 renderer 可以安全并存。内嵌浏览器翻译由渲染器通过 VS Code 现有 BrowserView/CDP 服务运行在独立隔离世界中。新集成不会修改 `mainImpl.js` 或 `preload-browserView.js`；升级时会还原其中可能存在的旧补丁。
-- **可还原**：原始文件逐字节备份，修改以原子方式进行，绝不覆盖被他人改动过的文件。**禁用并恢复** 会立即停止集成并恢复磁盘；新打开的 Webview/窗口已经是干净状态。已经加载的 renderer 只剩惰性代码，可等 Chat/Agent 空闲后再重载卸载，不需要完整退出整个应用。
-- **侧边栏防故障**：启用集成后，本扩展自包含的侧边栏使用 VS Code 的无 Service Worker 模式。其他 Webview（Markdown 预览、Release Notes 和其他扩展）保持 VS Code 原生的加载路径与样式，不做任何改动。
-- **最后一次界面更新重载**：1.1 安装稳定加载器后需要重载一次。后续仅 UI runtime 的更新会从本机认证桥下载、验证 HMAC 签名，再通过 Blob module 原地热替换；旧的内置 runtime 始终作为回退。只有 Blob 导入被 CSP/Trusted Types 阻止时才会要求重载。VS Code 自身的扩展宿主重启仍遵循正常机制。
-- **自动重启提示**：若 VS Code 提供 `extensions.autoRestart`，1.1 提示可按一次启用；扩展绝不会静默修改设置。
+- **修改的文件**：`workbench.desktop.main.js` 和 `workbench.html`、Agents 窗口的 `sessions.desktop.main.js` 和 `sessions.html`（如有），以及共享 Webview 的 `index.html`。`product.json` 不会被修改。
+- **可还原**：原始文件逐字节备份，修改以原子方式进行，绝不覆盖被他人改动过的文件。**禁用并恢复** 会立即停止集成并恢复文件，已打开的窗口可在方便时再重载。
+- **免重载更新**：之后的界面更新会在 VS Code 空闲时校验并原地生效，只有做不到时才会请求重载。
+- **VS Code 更新后自动恢复**：VS Code 自身更新后，集成会自动重新应用。
 - **仅在必要时请求管理员权限**：如果你对安装目录没有写权限，每次修改会请求一次确认（UAC、macOS 密码对话框或 polkit）。不会创建服务或常驻的提权进程。
-- **卸载**钩子会恢复原文件。新窗口和新 Webview 会使用原版；已受影响的旧窗口可等手头工作结束后再重载。如果启用时需要管理员确认，请先点击 **禁用并恢复** 再卸载。
+- **卸载**时会恢复原文件。如果启用时需要管理员确认，请先点击 **禁用并恢复** 再卸载。
 
 <details>
 <summary><b>系统要求</b></summary>
@@ -184,8 +165,9 @@ VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markd
 - **查词在本地完成**：唯一与词典相关的联网操作是一次性下载。
 - **AI 翻译**只把划选的文字（或正在翻译的段落、页面）发送给你选择的服务商。**在线翻译**只有在你于本机授权后才会发送文本。AI Horde 会把提示词交给志愿者 Worker；MyMemory 可能保留文本并与翻译合作方共享。请勿发送机密文本、源码或凭据。
 - 整页翻译发送的是可见文字，并在链接等行内元素的位置插入 `<g1>…</g1>` 这样的简短标记；链接地址、代码和设置项 ID 不会发送。
-- 工作台与 Webview 通过 `127.0.0.1:17865` 与扩展通信，使用每次安装随机生成的令牌并校验请求来源。内嵌浏览器由受信任工作台通过 VS Code 现有 BrowserView/CDP 服务中转；网页 JavaScript 不在隔离世界内，拿不到 Electron IPC、桥接令牌或随机 relay capability。CDP 请求还会逐项校验隔离执行上下文、路由与大小。
+- 工作台与 Webview 通过 `127.0.0.1:17865` 与扩展通信，使用每次安装随机生成的令牌并校验请求来源。内嵌浏览器中的网页无法访问这条通道。
 - **生词本**保存在本机；开启 VS Code 设置同步（且勾选“扩展”）后，会通过你的设置同步账号同步到其他电脑，不会发往其他任何地方。
+- **错误报告不会自动发送**：扩展出现意外错误时，侧边栏会显示角标；在 **反馈** 中由你决定是否打开、复制或发布一份脱敏摘要。
 
 详见 [SECURITY.md](SECURITY.md) 与 [docs/ONLINE-TRANSLATION.md](docs/ONLINE-TRANSLATION.md)（英文）。
 
@@ -197,13 +179,13 @@ VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markd
 | --- | --- |
 | 划词后不出现红点 | 状态不是 **已启用** 时，点击 **启用 / 修复**。当前 Chat 空闲后优先选 **立即重载（推荐）**；必须保留当前回合时选 **改用新窗口**。Webview 也可单独关闭重开。已启用时，可能是 **翻译范围…** 中关闭了这类页面。代码编辑器按设计始终不翻译。 |
 | 弹窗显示错误 | 「尚未授权」：在 **AI 引擎** 下点击 **授权使用**。额度、模型或网络错误：换一个模型，或改用在线翻译。使用 API 服务商时，检查 Key 和 **API 地址**。**查看日志** 中有详细信息。 |
-| 按快捷键没反应 | 段落翻译（**Alt+Z**）请把鼠标移到段落上；全文翻译由页面内快捷键（默认 **Alt+W**，非命令面板命令）触发，请先点击要翻译的窗格（代码编辑器按设计忽略；Webview 需焦点位于其内部）。在侧边栏检查按键（为空表示已关闭）。仅离线模式只能查单词。 |
+| 按快捷键没反应 | 段落翻译（**Alt+Z**）请把鼠标移到段落上；全文翻译（**Alt+W**）请先点击要翻译的窗格。在侧边栏检查按键（为空表示已关闭）。仅离线模式只能查单词。 |
 | 翻译很慢 | 改用轻量模型：**测速** 会把适合翻译的快速模型标为 **推荐**。 |
 | 在线翻译失败 | 在中国大陆和部分公司代理网络下，Google 接口经常无法访问：改用 MyMemory 或 AI Horde。MyMemory 匿名每天 5,000 字符，设置联系邮箱后为每天 50,000 字符。AI Horde 依赖志愿者 Worker；若较慢或长段落原样返回，可重试或换一个模型。 |
 | 「仅译文」模式下个别段落显示原文加译文 | 翻译引擎丢失了该段的格式标记，为保住原文链接而改为对照显示。可换一个模型或服务再试。 |
 | VS Code 更新后翻译失效 | 更新替换了集成过的文件。扩展会自动重新应用：重开受影响的 Webview，Chat 和设置页在新窗口或重载后的窗口中生效。如果提示「Installation changed outside this extension」，关闭仍在运行旧版扩展的窗口，再点击 **启用 / 修复**。 |
-| 内嵌浏览器翻译无法连接 | 先重载受影响的浏览器页面；若仍失败，再重载 VS Code 窗口，运行 **Translate Anywhere: Show Status** 并确认集成已启用。新的渲染器中继不会修改，也不要求重启 VS Code 的常驻主进程。 |
-| VS Code 提示「安装已损坏」 | 先运行 **Show Status**。自 1.0.0 起补丁会保持 `product.json` 原样，所以旧 Chat 窗口可以和新集成 renderer 并存；`overall: "patched"` 配合 `effectiveChecksumsMatch: true` 是预期状态。若是 `changed-outside` 或 `invalid`，请运行 **禁用并恢复** 或重装 VS Code，不要当作陈旧缓存忽略。 |
+| 内嵌浏览器翻译无法连接 | 先重载受影响的浏览器页面；若仍失败，再重载 VS Code 窗口，运行 **Translate Anywhere: Show Status** 并确认集成已启用。 |
+| VS Code 提示「安装已损坏」 | 先运行 **Show Status**。`overall: "patched"` 配合 `effectiveChecksumsMatch: true` 是预期状态。若是 `changed-outside` 或 `invalid`，请运行 **禁用并恢复** 或重装 VS Code，不要当作陈旧缓存忽略。 |
 | Markdown 预览图片、Release Notes 或其他 Webview 报 `Could not register service worker` / `InvalidStateError` | 这是当前配置下 VS Code 自身的 Webview 缓存损坏，扩展不会改动这些 Webview。请完全退出 VS Code（所有窗口，包括 Agents 窗口），把包含 `User` 的 VS Code 用户数据目录下的 `Service Worker` 文件夹改名或删除，再重新启动。不要删除设置或扩展存储。 |
 | macOS 或 Linux 上无法启用 | 该 VS Code 副本是只读的：macOS 请移到「应用程序」文件夹；Snap 或 Flatpak 请改用 `.deb`、`.rpm` 或 `.tar.gz` 版本。 |
 
