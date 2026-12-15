@@ -52,8 +52,8 @@ const STRINGS = {
     dictShared: 'Served by another VS Code window', bundled: 'bundled', downloaded: 'downloaded', custom: 'custom file',
     download: 'Download', choose: 'Choose file…', useDefault: 'Use default',
     surfaces: 'Where to translate…', allSettings: 'All settings', log: 'Show log', feedback: 'Send feedback',
-    releaseLine: 'Version 1.1: Online-first setup and in-place UI updates.', releaseLineFeedback: 'Share feedback',
-    releaseNotifications: 'Show update notifications', releaseNotificationsHint: 'Version highlights also stay in this sidebar.',
+    releaseLineFeedback: 'Share feedback',
+    releaseNotifications: 'Show feature-release notifications', releaseNotificationsHint: 'Patch updates stay quiet. Major/minor releases summarize the most important intervening changes.',
     loadingPanel: 'Loading Translate Anywhere…', loadingPanelHint: 'Preparing settings and dictionary status.',
     fbTitle: 'Feedback', fbBug: 'Something broke', fbIdea: 'Idea', fbPraise: 'Works well', fbOther: 'Other',
     fbPlaceholder: 'Optional — a few words, or just use the choices above.',
@@ -125,8 +125,8 @@ const STRINGS = {
     dictShared: '由另一个 VS Code 窗口提供', bundled: '内置', downloaded: '已下载', custom: '自定义文件',
     download: '下载', choose: '选择文件…', useDefault: '恢复默认',
     surfaces: '翻译范围…', allSettings: '全部设置', log: '查看日志', feedback: '反馈意见',
-    releaseLine: '\u7248\u672c 1.1\uff1a\u5728\u7ebf\u4f18\u5148\u4e0e UI \u70ed\u66f4\u65b0\u3002', releaseLineFeedback: '\u53cd\u9988\u4e00\u4e0b',
-    releaseNotifications: '\u663e\u793a\u7248\u672c\u66f4\u65b0\u63d0\u793a', releaseNotificationsHint: '\u7248\u672c\u4eae\u70b9\u4e5f\u4f1a\u4fdd\u7559\u5728\u4fa7\u8fb9\u680f\u9876\u90e8\u3002',
+    releaseLineFeedback: '\u53cd\u9988\u4e00\u4e0b',
+    releaseNotifications: '\u663e\u793a\u529f\u80fd\u7248\u672c\u63d0\u793a', releaseNotificationsHint: '\u8865\u4e01\u7248\u672c\u9759\u9ed8\u66f4\u65b0\uff1b\u5927/\u529f\u80fd\u7248\u672c\u4f1a\u7cbe\u7b80\u6c47\u603b\u671f\u95f4\u6700\u91cd\u8981\u7684\u53d8\u66f4\u3002',
     loadingPanel: '\u6b63\u5728\u8f7d\u5165 Translate Anywhere\u2026', loadingPanelHint: '\u6b63\u5728\u51c6\u5907\u8bbe\u7f6e\u548c\u8bcd\u5178\u72b6\u6001\u3002',
     fbTitle: '反馈', fbBug: '出了问题', fbIdea: '建议', fbPraise: '好用', fbOther: '其他',
     fbPlaceholder: '选填；写几句话，或只做上面的选择也可以。',
@@ -200,8 +200,8 @@ const STRINGS = {
     dictShared: 'Wird von einem anderen VS Code-Fenster bereitgestellt', bundled: 'mitgeliefert', downloaded: 'heruntergeladen', custom: 'eigene Datei',
     download: 'Herunterladen', choose: 'Datei auswählen…', useDefault: 'Standard verwenden',
     surfaces: 'Wo übersetzt wird…', allSettings: 'Alle Einstellungen', log: 'Protokoll anzeigen', feedback: 'Feedback senden',
-    releaseLine: 'Version 1.1: Online-Standard und UI-Hot-Swap.', releaseLineFeedback: 'Feedback geben',
-    releaseNotifications: 'Update-Benachrichtigungen anzeigen', releaseNotificationsHint: 'Versionshinweise bleiben auch in dieser Seitenleiste.',
+    releaseLineFeedback: 'Feedback geben',
+    releaseNotifications: 'Funktionsrelease-Benachrichtigungen anzeigen', releaseNotificationsHint: 'Patch-Updates bleiben still. Haupt-/Funktionsreleases fassen die wichtigsten Zwischen\u00e4nderungen zusammen.',
     loadingPanel: 'Translate Anywhere wird geladen…', loadingPanelHint: 'Einstellungen und Wörterbuchstatus werden vorbereitet.',
     fbTitle: 'Feedback', fbBug: 'Fehler', fbIdea: 'Idee', fbPraise: 'Gefällt mir', fbOther: 'Sonstiges',
     fbPlaceholder: 'Optional – ein paar Worte oder nur die Auswahl oben.',
@@ -538,7 +538,7 @@ class SettingsPanel {
 </div>
 <div class="banner" id="banner" role="alert" hidden><span id="bannerText"></span><button class="icon" id="bannerClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <div class="card error" id="staleCard" role="alert" hidden></div>
-<div class="note" id="releaseLine" hidden><span>${s.releaseLine} <a id="releaseFeedback">${s.releaseLineFeedback}</a></span><button class="icon" id="releaseClose" title="${s.close}" aria-label="${s.close}">×</button></div>
+<div class="note" id="releaseLine" hidden><span><span id="releaseLineText"></span> <a id="releaseFeedback">${s.releaseLineFeedback}</a></span><button class="icon" id="releaseClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <details class="sec" data-sec="integration" open>
   <summary>${s.integration}</summary>
   <div class="status"><span class="dot" id="intDot"></span><span id="intText"></span></div>
@@ -829,7 +829,8 @@ function renderVocabulary(s) {
 function render() {
   const s = state;
   $('showReleaseNotes').checked = s.releaseNotifications !== false;
-  $('releaseLine').hidden = !s.releaseLine;
+  $('releaseLineText').textContent = s.releaseLineText || '';
+  $('releaseLine').hidden = !s.releaseLine || !s.releaseLineText;
   $('intDot').classList.toggle('on', s.integration.enabled);
   $('intText').textContent = s.integration.enabled ? S.active : S.off;
   $('intDetail').textContent = s.integration.enabled ? s.integration.status : '';

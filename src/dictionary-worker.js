@@ -5,8 +5,11 @@ const { Dictionary } = require('./dictionary');
 let dictionary;
 try {
   dictionary = new Dictionary(workerData.file, undefined, workerData.language);
-  let entries = 0;
-  for (const _ in dictionary.entries) entries++;
+  let entries = workerData.knownEntryCount;
+  if (!Number.isSafeInteger(entries) || entries < 0) {
+    entries = 0;
+    for (const _ in dictionary.entries) entries++;
+  }
   parentPort.postMessage({ type: 'ready', entries });
 } catch (error) {
   parentPort.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

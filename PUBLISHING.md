@@ -136,6 +136,7 @@ Use GitHub's [custom domain configuration guide](https://docs.github.com/en/page
 ## 5. Pre-flight checklist (every release)
 
 - [ ] `version` in `package.json` is bumped (SemVer), and `CHANGELOG.md` has a matching section.
+- [ ] For a patch release, do not add a new toast. Add one short English/Chinese/German entry in `src/release-notices.js` with its priority. At the next `x.y.0` or major release, the extension selects at most the two most important intervening patches plus that release's own summary and shows the aggregate once.
 - [ ] `node tools/release-notes.js` prints the intended current-version summary and no neighbouring changelog sections.
 - [ ] Unit tests pass: `npm test` (patcher, bridge, providers, online services, engine routing/consent, dictionary download, German lookup, vocabulary, string-table parity; record the current test count in the release journal).
 - [ ] UI tests pass (optional, need Playwright and Chrome):

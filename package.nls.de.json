@@ -75,5 +75,5 @@
   "command.openSurfaceSettings": "Auswählen, wo übersetzt wird",
   "command.openSidebar": "Seitenleiste öffnen",
   "config.feedback.problemBadge": "Zeigt ein Badge in Seitenleiste/Aktivitätsleiste und öffnet Feedback automatisch, wenn Translate Anywhere ein neues Erweiterungsproblem erfasst. Wenn deaktiviert, bleiben Probleme im Feedback passiv verfügbar; es wird keine automatische Netzwerkanfrage gesendet.",
-  "config.notifications.releaseNotes": "Zeigt bei Funktionsversionen einmal eine Benachrichtigung rechts unten. Wenn deaktiviert, bleibt der ruhigere Versionshinweis in der Seitenleiste sichtbar und kann dort wieder aktiviert werden."
+  "config.notifications.releaseNotes": "Zeigt bei Haupt- oder Funktionsversionen eine Benachrichtigung rechts unten. Patch-Versionen bleiben still; die n\u00e4chste Funktionsversion fasst die wichtigsten Zwischen\u00e4nderungen zusammen. Deaktiviert bleibt die ruhigere Seitenleisten-Notiz erhalten."
 }

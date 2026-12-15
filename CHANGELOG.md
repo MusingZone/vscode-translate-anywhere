@@ -2,6 +2,19 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.1] - 2026-12-13
+
+### Changed
+- Patch releases no longer show intrusive version-update notifications. A later major/minor feature release now aggregates the most important localized patch highlights in one short message and keeps the same summary in the sidebar.
+
+### Fixed
+- Frozen bridge-owner sockets can no longer pause translations indefinitely. Healthy windows verify the full three-port ladder, elect the highest authenticated epoch, and move later work to the replacement without replaying completed provider errors, paid AI requests or non-idempotent mutations.
+- Slow offline lookups no longer falsely say the dictionary is loading or leave the final definition gray and italic. A genuinely loading dictionary updates an open offline/manual popup automatically; unavailable dictionaries and timeouts are reported accurately.
+- English and German dictionary workers recover after a crash or stalled request. Packaged dictionaries skip redundant entry counting, and a lookup that starts a download reports loading immediately instead of waiting 2.5 seconds.
+
+### Security
+- Alternate bridge ports now pass an unauthenticated nonce/HMAC challenge before receiving the shared bearer token or selected text, and a wrong-proof listener is never sent authenticated traffic.
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

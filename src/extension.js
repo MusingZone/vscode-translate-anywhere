@@ -18,7 +18,8 @@ const { AREAS, ERROR_CODES, FEEDBACK_REQUEST_FILE, buildErrorPrefill, buildFeedb
 const models = require('./models');
 const { migrateEngineDefault, resolveTranslationEngine } = require('./migrate');
 const { createPromptManager } = require('./prompts');
-const { proofFor, readOwner, writeOwner, withTakeoverLock, createFrozenDetector, canTakeOver, newerOwnerWins } = require('./bridge-election');
+const { releaseNoticeFor } = require('./release-notices');
+const { verifyProof, readOwner, writeOwner, withTakeoverLock, probeBridgeLadder, createFrozenDetector, canTakeOver, newerOwnerWins } = require('./bridge-election');
 const BRIDGE_PORTS = PORTS || [PORT, PORT + 1, PORT + 2];
 
 const SECTION = 'translateAnywhere';
@@ -124,16 +125,16 @@ async function activate(context) {
     configuration: config(), globalState: context.globalState, secrets: context.secrets,
     providerIds: Object.keys(PROVIDERS)
   });
-  const RELEASE_NOTE_SHOWN = 'releaseNotice.1.1.0';
-  const RELEASE_LINE_DISMISSED = 'releaseLine.1.1.0';
-  const releaseNoteActive = version.startsWith('1.1.');
+  const releaseNotice = releaseNoticeFor(version);
+  const RELEASE_NOTE_SHOWN = releaseNotice ? `releaseNotice.${releaseNotice.version}` : undefined;
+  const RELEASE_LINE_DISMISSED = releaseNotice ? `releaseLine.${releaseNotice.version}` : undefined;
   // Read before this activation records anything, so a first install is not mistaken for an upgrade. New users get
   // only the welcome; marking both keys now keeps the 1.0 note away from their later sessions too.
   const upgradedFromZero = context.globalState.get('welcomeShown') === true || config().get('integration.enabled', false) === true;
   if (!upgradedFromZero && !context.globalState.get('sidebarIntroduced')) {
     await context.globalState.update('sidebarIntroductionPending', true);
   }
-  if (!upgradedFromZero && !context.globalState.get(RELEASE_NOTE_SHOWN)) {
+  if (RELEASE_NOTE_SHOWN && !upgradedFromZero && !context.globalState.get(RELEASE_NOTE_SHOWN)) {
     await context.globalState.update(RELEASE_NOTE_SHOWN, true);
     await context.globalState.update(RELEASE_LINE_DISMISSED, true);
   }
@@ -786,7 +787,9 @@ async function activate(context) {
         if (!found) throw new Error(L('The offline dictionary is not installed.', '离线词典尚未安装。', 'Das Offline-Wörterbuch ist nicht installiert.'));
       }
       setDictionaryState({ status: 'loading', kind: found.kind, file: found.file });
-      const loaded = await Dictionary.load(found.file, 'en', { signal: controller.signal });
+      const loaded = await Dictionary.load(found.file, 'en', {
+        signal: controller.signal, knownEntryCount: found.kind === 'custom' ? undefined : dictionaryInfo.entries
+      });
       if (controller.signal.aborted) {
         loaded.dispose?.();
         return undefined;
@@ -795,6 +798,15 @@ async function activate(context) {
         ? loaded.entryCount ?? Object.keys(loaded.entries || {}).length
         : dictionaryInfo.entries;
       dictionary = loaded;
+      loaded.onFailure = error => {
+        if (dictionary !== loaded) return;
+        dictionary = undefined;
+        dictionaryPromise = undefined;
+        dictionaryAbort = undefined;
+        loaded.dispose(error);
+        setDictionaryState({ status: 'error', error: errorText(error) });
+        logError(error);
+      };
       setDictionaryState({ status: 'ready', kind: found.kind, file: found.file, entries });
       output.appendLine(`Dictionary loaded (${found.kind}, ${entries} entries): ${found.file}`);
       return loaded;
@@ -878,16 +890,16 @@ async function activate(context) {
   }
   async function lookup(text) {
     if (dictionary) return dictionary.lookup(text);
-    // While the dictionary loads from disk, wait briefly; while it downloads (or is missing), let the UI fall back to AI.
-    if (!downloadPromise) {
-      const pending = loadDictionary();
-      pending.catch(() => {});
-      try {
-        const loaded = await withinDictionaryWait(pending);
-        if (loaded) return loaded.lookup(text);
-        return { found: false, word: text.trim(), unavailable: true, loading: true };
-      } catch { /* reported via dictionaryState */ }
-    }
+    if (downloadPromise) return { found: false, word: text.trim(), unavailable: true, loading: true };
+    // Wait briefly for a disk load; downloads and unavailable dictionaries are reported without blocking.
+    const pending = loadDictionary();
+    pending.catch(() => {});
+    if (downloadPromise) return { found: false, word: text.trim(), unavailable: true, loading: true };
+    try {
+      const loaded = await withinDictionaryWait(pending);
+      if (loaded) return loaded.lookup(text);
+      return { found: false, word: text.trim(), unavailable: true, loading: true };
+    } catch { /* reported via dictionaryState */ }
     return { found: false, word: text.trim(), unavailable: true };
   }
   // German–Chinese dictionary (HanDeDict): loaded on the first German lookup, downloaded once if not bundled.
@@ -948,12 +960,21 @@ async function activate(context) {
         if (!found) throw new Error(L('The German dictionary is not installed.', '德汉词典尚未安装。', 'Das Deutsch-Chinesisch-Wörterbuch ist nicht installiert.'));
       }
       setGermanState({ status: 'loading', kind: found.kind });
-      const loaded = await Dictionary.load(found.file, 'de', { signal: controller.signal });
+      const loaded = await Dictionary.load(found.file, 'de', { signal: controller.signal, knownEntryCount: germanInfo.entries });
       if (controller.signal.aborted) {
         loaded.dispose?.();
         return undefined;
       }
       germanDictionary = loaded;
+      loaded.onFailure = error => {
+        if (germanDictionary !== loaded) return;
+        germanDictionary = undefined;
+        germanPromise = undefined;
+        germanAbort = undefined;
+        loaded.dispose(error);
+        setGermanState({ status: 'error', error: errorText(error) });
+        logError(error);
+      };
       setGermanState({ status: 'ready', kind: found.kind, entries: germanInfo.entries });
       output.appendLine(`German dictionary loaded (${found.kind}, ${germanInfo.entries} entries): ${found.file}`);
       return germanDictionary;
@@ -963,7 +984,7 @@ async function activate(context) {
       germanPromise = undefined;
       germanAbort = undefined;
       if (error?.code === 'ABORT_ERR' || error?.name === 'AbortError') return undefined;
-      if (germanState.status !== 'error') setGermanState({ status: 'idle' });
+      if (germanState.status !== 'error') setGermanState({ status: 'error', error: errorText(error) });
       throw error;
     });
     germanPromise = tracked;
@@ -995,6 +1016,7 @@ async function activate(context) {
   async function lookupGerman(text) {
     const enabled = config().get('dictionary.german', true);
     if (enabled && germanDictionary) return germanDictionary.lookup(text);
+    if (enabled && germanDownload) return { found: false, word: text.trim(), unavailable: true, loading: true, language: 'de' };
     if (enabled && !germanDownload) {
       // Load (or start the one-time download) without blocking: until then the UI falls back to AI.
       const pending = loadGerman();
@@ -1006,6 +1028,7 @@ async function activate(context) {
           return { found: false, word: text.trim(), unavailable: true, loading: true, language: 'de' };
         } catch { /* reported via germanState */ }
       }
+      if (germanDownload) return { found: false, word: text.trim(), unavailable: true, loading: true, language: 'de' };
     }
     return { found: false, word: text.trim(), unavailable: true, language: 'de' };
   }
@@ -1192,20 +1215,47 @@ async function activate(context) {
   }
   // Another window may be busy starting up (e.g. after a crash restores several windows), so retry before giving up.
   async function probeSharedBridge(port = PORT) {
+    let challengeStatus;
+    if (port !== PORT) {
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const challenge = await fetch(`http://127.0.0.1:${port}/status` + `?nonce=${nonce}`, {
+        method: 'GET', headers: { Origin: 'vscode-file://vscode-app' }, signal: AbortSignal.timeout(3000)
+      });
+      challengeStatus = await challenge.json().catch(() => ({}));
+      if (!challenge.ok || challengeStatus.service !== 'immersive-translate-vscode' ||
+          Number(challengeStatus.port) !== port || !Number.isSafeInteger(challengeStatus.epoch) ||
+          typeof challengeStatus.instance !== 'string' || !challengeStatus.instance ||
+          !verifyProof(token, nonce, port, challengeStatus.epoch, challengeStatus.proof)) {
+        throw Object.assign(new Error(`Port ${port} is used by an unverified program; it was left untouched.`), { foreign: false });
+      }
+    }
     const response = await fetch(`http://127.0.0.1:${port}/status`, {
       method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token },
       signal: AbortSignal.timeout(3000)
     });
     const status = await response.json().catch(() => ({}));
-    if (!response.ok || status.service !== 'immersive-translate-vscode') {
+    if (!response.ok || status.service !== 'immersive-translate-vscode' ||
+        (challengeStatus && (Number(status.port) !== port || Number(status.epoch) !== challengeStatus.epoch ||
+          status.instance !== challengeStatus.instance))) {
       throw Object.assign(new Error(`Port ${port} is used by another program; it was left untouched.`), { foreign: port === PORT });
     }
     return status;
   }
+  async function discoverSharedBridge() {
+    const owner = readOwner(stateFolder);
+    const preferredPort = BRIDGE_PORTS.includes(Number(owner?.port)) ? Number(owner.port) : PORT;
+    const { bridge, failures } = await probeBridgeLadder(BRIDGE_PORTS, probeSharedBridge, preferredPort);
+    if (bridge) return { ...bridge.status, port: bridge.port };
+    const foreign = failures.find(failure => failure.port === PORT && failure.error?.foreign)?.error;
+    if (foreign) throw foreign;
+    throw Object.assign(new Error(`No responsive shared bridge on ${BRIDGE_PORTS.join(', ')}.`), {
+      ports: failures.map(failure => failure.port)
+    });
+  }
   // The owner answers translations for every window, so a newer extension host must replace an older owner.
-  async function requestHandover({ legacyFocus = false, sameVersionBuild = false } = {}) {
+  async function requestHandover({ port = PORT, legacyFocus = false, sameVersionBuild = false } = {}) {
     const build = sameVersionBuild ? { uiHash: runtimeIdentity(), runtimeStartedAt } : {};
-    const response = await fetch(`http://127.0.0.1:${PORT}/handover`, {
+    const response = await fetch(`http://127.0.0.1:${port}/handover`, {
       method: 'POST',
       headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token, 'Content-Type': 'application/json' },
       body: JSON.stringify({ version, ...build, ...(legacyFocus ? { focus: true } : {}) }), signal: AbortSignal.timeout(5000)
@@ -1277,7 +1327,7 @@ async function activate(context) {
       if (error.code !== 'EADDRINUSE') throw error;
       sharedBridge = true;
       let status;
-      try { status = await probeSharedBridge(); }
+      try { status = await discoverSharedBridge(); }
       catch (probeError) {
         if (probeError.foreign && probeError.message.includes('another program')) { sharedBridge = false; throw probeError; }
         output.appendLine(`Shared bridge not responding yet (${errorText(probeError)}); takeover monitoring is active.`);
@@ -1292,11 +1342,11 @@ async function activate(context) {
       const sameVersionBuild = comparison === 0 && ownerBuild && ownerBuild !== runtimeIdentity() &&
         refusedSameBuildOwner !== buildKey && (!Number.isSafeInteger(status.runtimeStartedAt) || runtimeStartedAt > status.runtimeStartedAt);
       if (ownerVersion && (comparison > 0 || legacyFocusHandover || sameVersionBuild)) {
-        let outcome = await requestHandover({ legacyFocus: legacyFocusHandover, sameVersionBuild }).catch(() => 'refused');
+        let outcome = await requestHandover({ port: status.port, legacyFocus: legacyFocusHandover, sameVersionBuild }).catch(() => 'refused');
         if (outcome === 'accepted') {
           for (let attempt = 0; attempt < 10 && !server; attempt++) {
             await new Promise(resolve => setTimeout(resolve, 100));
-            try { server = await listen(PORT); bridgePort = PORT; }
+            try { server = await listen(status.port); bridgePort = status.port; }
             catch (listenError) { if (listenError.code !== 'EADDRINUSE') throw listenError; }
           }
         } else if (!server && comparison > 0) {
@@ -1332,7 +1382,7 @@ async function activate(context) {
     return withTakeoverLock(stateFolder, async () => {
       const latest = readOwner(stateFolder);
       if (!canTakeOver(latest)) return false;
-      try { await probeSharedBridge(PORT); return false; }
+      try { await discoverSharedBridge(); return false; }
       catch (error) {
         if (error.foreign && error.message.includes('another program')) return false;
       }
@@ -1346,7 +1396,8 @@ async function activate(context) {
           frozenOwner.reset();
           writeOwner(stateFolder, { port, epoch: bridgeEpoch, instance, pid: process.pid, at: Date.now() });
           loadDictionary().catch(logError);
-          context.subscriptions.push({ dispose: () => server?.close() });
+          const owned = server;
+          context.subscriptions.push({ dispose: () => owned.close() });
           output.appendLine(`Took over a frozen bridge owner on 127.0.0.1:${port}.`);
           panel?.refresh();
           return true;
@@ -1367,7 +1418,9 @@ async function activate(context) {
       const nonce = crypto.randomBytes(16).toString('hex');
       const response = await fetch(`http://127.0.0.1:${owner.port}/status` + '?' + `nonce=${nonce}`, { headers: { Origin: 'vscode-file://vscode-app' }, signal: AbortSignal.timeout(2000) });
       const status = await response.json();
-      if (!response.ok || status.proof !== proofFor(token, nonce, owner.port, status.epoch) || Number(status.epoch) < Number(owner.epoch)) return;
+      if (!response.ok || Number(status.port) !== Number(owner.port) || status.instance !== owner.instance ||
+          !Number.isSafeInteger(status.epoch) || !verifyProof(token, nonce, owner.port, status.epoch, status.proof) ||
+          Number(status.epoch) < Number(owner.epoch)) return;
       movedBridge = { port: owner.port };
       const old = server;
       server = undefined;
@@ -1494,16 +1547,14 @@ async function activate(context) {
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
     }
   }
-  // Existing users get one 1.1 note; new users only get onboarding.
+  // Patch releases stay quiet; a major/minor release summarizes the most important releases since the prior one.
   async function offerReleaseNote() {
-    if (!upgradedFromZero || !releaseNoteActive || !config().get('notifications.releaseNotes', true) ||
+    if (!upgradedFromZero || !releaseNotice || !config().get('notifications.releaseNotes', true) ||
         context.globalState.get(RELEASE_NOTE_SHOWN) || !vscode.window.state.focused) return;
     await context.globalState.update(RELEASE_NOTE_SHOWN, true);
     const feedback = L('Share feedback', '\u53cd\u9988\u4e00\u4e0b', 'Feedback geben');
     const hide = L("Don't show again", '\u4ee5\u540e\u4e0d\u518d\u663e\u793a', 'Nicht mehr anzeigen');
-    const message = L('Translate Anywhere 1.1: Online is the new-user default, and UI-only updates now hot-swap without a reload.',
-      'Translate Anywhere 1.1\uff1a\u65b0\u5b89\u88c5\u9ed8\u8ba4\u4f7f\u7528 Online\uff0c\u540e\u7eed\u4ec5 UI \u66f4\u65b0\u53ef\u70ed\u66ff\u6362\uff0c\u65e0\u9700\u91cd\u8f7d\u7a97\u53e3\u3002',
-      'Translate Anywhere 1.1: Online ist der neue Standard, und reine UI-Updates werden k\u00fcnftig ohne Neuladen ausgetauscht.');
+    const message = releaseNotice.toast[uiLanguage()];
     const autoRestart = L('Restart extensions automatically', '\u66f4\u65b0\u540e\u81ea\u52a8\u91cd\u542f\u6269\u5c55', 'Erweiterungen automatisch neu starten');
     let supportsAutoRestart = false;
     try { const inspection = vscode.workspace.getConfiguration('extensions').inspect('autoRestart'); supportsAutoRestart = Object.values(inspection || {}).some(value => value !== undefined); } catch {}
@@ -1871,9 +1922,8 @@ async function activate(context) {
     if (server) return checkForStepDown().catch(logError);
     if (!sharedBridge) return startBridge().catch(logError);
     try {
-      await probeSharedBridge();
+      await discoverSharedBridge();
       frozenOwner.succeed();
-      await startBridge();
     } catch (probeError) {
       if (frozenOwner.fail() && await takeOverFrozenOwner()) return;
       startBridge().catch(logError);
@@ -1990,7 +2040,8 @@ async function activate(context) {
           latest: { code: latest.code, detail: latest.detail, count: latest.count }
         };
       })() : null,
-      releaseLine: releaseNoteActive && !context.globalState.get(RELEASE_LINE_DISMISSED),
+      releaseLine: !!releaseNotice && !context.globalState.get(RELEASE_LINE_DISMISSED),
+      releaseLineText: releaseNotice?.sidebar[uiLanguage()] || '',
       releaseNotifications: config().get('notifications.releaseNotes', true),
       integration: { enabled: config().get('integration.enabled', false), status: patchStatus },
       targetLanguage: targetLanguage(),
@@ -2114,7 +2165,9 @@ async function activate(context) {
       for (const problem of recentProblems) if (problem.id <= boundary) problem.seen = true;
     },
     setProblemBadge: enabled => config().update('feedback.problemBadge', !!enabled, vscode.ConfigurationTarget.Global),
-    dismissReleaseLine: () => context.globalState.update(RELEASE_LINE_DISMISSED, true)
+    dismissReleaseLine: () => RELEASE_LINE_DISMISSED
+      ? context.globalState.update(RELEASE_LINE_DISMISSED, true)
+      : undefined
   });
   if (pendingFeedbackRequest) {
     const pending = pendingFeedbackRequest;

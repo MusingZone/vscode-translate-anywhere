@@ -75,5 +75,5 @@
   "command.openSurfaceSettings": "Choose Where to Translate",
   "command.openSidebar": "Open the Sidebar",
   "config.feedback.problemBadge": "Show a sidebar/activity-bar badge and open Feedback automatically when Translate Anywhere records a new extension problem. Turning it off keeps problems available passively in Feedback and makes no automatic network request.",
-  "config.notifications.releaseNotes": "Show one bottom-right notification for feature releases. Turning it off keeps the quieter release note in the Translate Anywhere sidebar, and you can turn notifications back on there."
+  "config.notifications.releaseNotes": "Show one bottom-right notification for major/minor feature releases. Patch releases stay silent; the next feature release summarizes the most important intervening patch changes. Turning this off keeps the quieter note in the sidebar."
 }

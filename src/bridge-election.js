@@ -44,7 +44,29 @@ async function withTakeoverLock(stateFolder, action, { now = Date.now, staleMs =
   try { return await action(); }
   finally { try { fs.closeSync(fd); } catch {} try { fs.unlinkSync(lock); } catch {} }
 }
-const canTakeOver = (owner, now = Date.now(), cooldownMs = 60000) => !owner?.at || now - Number(owner.at) >= cooldownMs;
+async function probeBridgeLadder(ports, probe, preferredPort = ports[0]) {
+  const candidates = [...new Set(ports.map(Number))];
+  const failures = [];
+  const attempt = async port => {
+    try {
+      const status = await probe(port);
+      const epoch = Number(status?.epoch);
+      return { port, status, epoch: Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : 0 };
+    } catch (error) {
+      failures.push({ port, error });
+      return undefined;
+    }
+  };
+  const preferred = candidates.includes(Number(preferredPort)) ? Number(preferredPort) : candidates[0];
+  const results = await Promise.all(candidates.map(attempt));
+  const bridge = results.filter(Boolean).sort((a, b) =>
+    b.epoch - a.epoch || Number(b.port === preferred) - Number(a.port === preferred))[0];
+  return { bridge, failures };
+}
+const canTakeOver = (owner, now = Date.now(), cooldownMs = 60000) => {
+  const at = Number(owner?.at);
+  return !Number.isFinite(at) || now - at >= cooldownMs;
+};
 const newerOwnerWins = (current, candidate, ports = PORTS) => !!candidate && candidate.instance !== current.instance &&
   Number(candidate.epoch) > Number(current.epoch) && ports.includes(Number(candidate.port));
 
@@ -78,4 +100,4 @@ function createFrozenDetector({ now = Date.now, thresholdMs = 20000, minimumFail
 }
 
 module.exports = { PORTS, OWNER_FILE, LOCK_FILE, proofFor, verifyProof, readOwner, writeOwner,
-  withTakeoverLock, createFrozenDetector, canTakeOver, newerOwnerWins };
+  withTakeoverLock, probeBridgeLadder, createFrozenDetector, canTakeOver, newerOwnerWins };

@@ -159,11 +159,17 @@ test('applying the renderer relay restores legacy main-process and preload patch
 test('renderer-only BrowserView relay streams AI, validates capabilities and cancels', async () => {
   const token = 'relay-secret';
   let cancelled = false;
+  let primaryAttempts = 0;
+  let primaryAborted = 0;
+  let primaryMode = 'server-error';
+  let relayToggles = 0;
+  const primaryEndpoint = 'http://127.0.0.1:1';
   const relayFeedback = [];
   const server = await createBridge({
     token, port: 0, isEnabled: () => true,
     getStatus: () => ({ version: 'test', settings: { translationEngine: 'ai' } }),
     dictionary: { lookup: async text => ({ found: true, translation: `译:${text}`, source: 'test dictionary' }) },
+    vocabulary: { has: () => false, toggle: () => { relayToggles++; return true; } },
     translate: (text, onDelta, signal) => {
       if (text === 'slow') {
         onDelta('first');
@@ -255,9 +261,24 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
     __imtBrowserServices: { cdp, browsers },
     AbortController, AbortSignal, ReadableStream, Response, TextDecoder, TextEncoder, Uint8Array, URL,
     console, crypto: crypto.webcrypto,
-    fetch: (url, init) => fetch(url, {
-      ...init, headers: { ...init.headers, Origin: 'vscode-file://vscode-app' }
-    }),
+    fetch: (url, init) => {
+      const requested = new URL(url);
+      if (requested.origin === primaryEndpoint) {
+        if (requested.pathname === '/status') return Promise.reject(new Error('frozen primary status'));
+        primaryAttempts++;
+        if (primaryMode === 'server-error') {
+          return Promise.resolve(new Response(JSON.stringify({ error: 'owner failure' }), {
+            status: 500, headers: { 'Content-Type': 'application/json' }
+          }));
+        }
+        return new Promise((resolve, reject) => {
+          const abort = () => { primaryAborted++; reject(init.signal.reason || new Error('primary aborted')); };
+          if (init.signal.aborted) abort();
+          else init.signal.addEventListener('abort', abort, { once: true });
+        });
+      }
+      return fetch(url, { ...init, headers: { ...init.headers, Origin: 'vscode-file://vscode-app' } });
+    },
     setTimeout, clearTimeout, setInterval, clearInterval,
     btoa: text => Buffer.from(text, 'binary').toString('base64')
   };
@@ -281,7 +302,10 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
   const pageRuntime = function testRuntime() {};
   try {
     endpoint = `http://127.0.0.1:${server.address().port}`;
-    installBrowserRelay(root, { endpoint, token, uiHash: 'relay' }, pageRuntime);
+    installBrowserRelay(root, {
+      endpoint: primaryEndpoint, endpoints: [primaryEndpoint, endpoint], token, uiHash: 'relay',
+      bridgeRequestTimeoutMs: 50, bridgeStreamTimeoutMs: 1000
+    }, pageRuntime);
     await waitFor(() => cdp.pageSource && cdp.bindingName, 'relay did not attach to the BrowserView');
     assert.ok(!cdp.pageSource.includes(token), 'page isolated world source must not contain the bridge token');
     capability = /const capability = "([^"]+)"/.exec(cdp.pageSource)?.[1];
@@ -308,6 +332,21 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
     request('bad-route', '/handover', '{"version":"0.10.0"}');
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.equal(cdp.replies.length, 0);
+    const toggle = JSON.stringify({ text: 'fox', action: 'toggle', translation: '译' });
+    request('vocab-server-error', '/vocab', toggle);
+    await waitFor(() => cdp.replies.some(reply => reply.id === 'vocab-server-error' && reply.type === 'complete'),
+      'completed relay error did not reach the page');
+    assert.equal(cdp.replies.find(reply => reply.id === 'vocab-server-error').status, 500);
+    assert.equal(primaryAttempts, 1);
+    assert.equal(primaryAborted, 0, 'a completed 500 is not a frozen-owner retry');
+    assert.equal(relayToggles, 0, 'a completed 500 is not replayed on the replacement');
+    primaryMode = 'timeout';
+    request('vocab-timeout', '/vocab', toggle);
+    await waitFor(() => cdp.replies.some(reply => reply.id === 'vocab-timeout' && reply.type === 'error'),
+      'timed-out mutation did not fail explicitly');
+    assert.equal(primaryAttempts, 2);
+    assert.equal(primaryAborted, 1);
+    assert.equal(relayToggles, 0, 'an ambiguous mutation is not replayed on the replacement');
     request('lookup', '/lookup', '{"text":"fox"}');
     await waitFor(() => cdp.replies.some(reply => reply.id === 'lookup' && reply.type === 'complete'),
       'dictionary response did not complete');
@@ -376,6 +415,70 @@ test('async dictionary load matches sync load without long event-loop stalls', a
   } finally {
     clearInterval(timer);
     dictionary?.dispose?.();
+  }
+});
+
+test('dictionary workers time out when stalled and surface unexpected exits', async () => {
+  const file = path.join(__dirname, '..', 'data', 'dictionary.json.gz');
+  await assert.rejects(Dictionary.load(file, 'en', { timeoutMs: 1 }).then(dictionary => {
+    dictionary.dispose();
+    return dictionary;
+  }), /timed out/i);
+
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-dictionary-worker-'));
+  let dictionary;
+  let timer;
+  try {
+    const small = path.join(temp, 'small.json.gz');
+    fs.writeFileSync(small, require('node:zlib').gzipSync(JSON.stringify({ user: ['', '使用者'] })));
+    dictionary = await Dictionary.load(small);
+    assert.equal(dictionary.entryCount, 1);
+    const failed = new Promise((resolve, reject) => {
+      dictionary.onFailure = resolve;
+      timer = setTimeout(() => reject(new Error('worker exit was not reported')), 2000);
+    });
+    await dictionary.worker.terminate();
+    const error = await failed;
+    assert.match(error.message, /worker exited unexpectedly/i);
+    await assert.rejects(dictionary.lookup('user'), /worker exited unexpectedly/i);
+  } finally {
+    clearTimeout(timer);
+    dictionary?.dispose();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('a stuck dictionary lookup fails all pending requests and retires its worker', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'imt-dictionary-stall-'));
+  let dictionary;
+  let timer;
+  try {
+    const file = path.join(temp, 'small.json.gz');
+    fs.writeFileSync(file, require('node:zlib').gzipSync(JSON.stringify({ user: ['', '使用者'] })));
+    dictionary = await Dictionary.load(file);
+    dictionary.requestTimeoutMs = 1000;
+    const completed = await Promise.all([dictionary.lookup('user'), dictionary.lookup('other')]);
+    assert.deepEqual(completed.map(result => result.found), [true, false]);
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.equal(dictionary.disposed, false, 'completed lookups must not leave timeout timers behind');
+    dictionary.requestTimeoutMs = 25;
+    dictionary.worker.postMessage = () => {};
+    let failures = 0;
+    dictionary.onFailure = () => failures++;
+    const pending = Promise.allSettled([dictionary.lookup('user'), dictionary.lookup('other')]);
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('stuck lookups never timed out')), 2000);
+    });
+    const results = await Promise.race([pending, deadline]);
+    assert.ok(results.every(result => result.status === 'rejected' && /timed out/i.test(result.reason.message)));
+    assert.equal(failures, 1);
+    assert.equal(dictionary.disposed, true);
+    assert.equal(dictionary.pending.size, 0);
+    await assert.rejects(dictionary.lookup('user'), /timed out/i);
+  } finally {
+    clearTimeout(timer);
+    dictionary?.dispose();
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 });
 
@@ -999,6 +1102,32 @@ test('every interface language has a complete string table', () => {
   }
 });
 
+test('release notices are milestone-only and aggregate the most important patch summaries', () => {
+  const { isFeatureRelease, releaseNoticeFor } = require('../src/release-notices');
+  assert.equal(isFeatureRelease('1.1.0'), true);
+  assert.equal(isFeatureRelease('1.1.1'), false);
+  assert.equal(isFeatureRelease('2.0.0-rc.1'), false);
+  assert.equal(releaseNoticeFor('1.1.0').coveredVersions.length, 1);
+  assert.equal(releaseNoticeFor('1.1.1'), undefined);
+  const summary = (text, priority) => ({
+    priority,
+    toast: { en: text, zh: text, de: text },
+    sidebar: { en: text, zh: text, de: text }
+  });
+  const catalog = {
+    '1.1.0': summary('major one', 100),
+    '1.1.1': summary('important patch', 90),
+    '1.1.2': summary('second patch', 80),
+    '1.1.3': summary('minor cleanup', 10),
+    '1.2.0': summary('new feature', 100)
+  };
+  const notice = releaseNoticeFor('1.2.0', catalog);
+  assert.deepEqual(notice.coveredVersions, ['1.1.1', '1.1.2', '1.1.3', '1.2.0']);
+  assert.deepEqual(notice.highlightedVersions, ['1.1.1', '1.1.2', '1.2.0']);
+  assert.match(notice.toast.en, /1\.1\.1: important patch; 1\.1\.2: second patch; 1\.2\.0: new feature/);
+  assert.ok(notice.toast.en.length <= 180);
+});
+
 test('release notes extract the current version and its matching changelog section', () => {
   const root = path.join(__dirname, '..');
   const notes = execFileSync(process.execPath, [path.join(root, 'tools', 'release-notes.js')], {
@@ -1006,7 +1135,7 @@ test('release notes extract the current version and its matching changelog secti
   });
   const { version } = require('../package.json');
   assert.match(notes, new RegExp(`^# Translate Anywhere ${version.replaceAll('.', '\\.')}`, 'm'));
-  assert.match(notes, /^### Added$/m);
+  assert.match(notes, /^### (Added|Changed|Fixed|Security)$/m, 'the current section has at least one release category');
   assert.doesNotMatch(notes, /^## \[/m, 'only the current section is included');
   assert.match(notes, /VSIX matching your platform/);
 });
@@ -1864,11 +1993,26 @@ test('bridge challenge proves identity, signs runtimes and authorizes online exp
 });
 
 test('frozen-owner detection has load guard, lock contention and moved-owner response', async () => {
-  const { createFrozenDetector, withTakeoverLock, canTakeOver, newerOwnerWins } = require('../src/bridge-election');
+  const { createFrozenDetector, withTakeoverLock, probeBridgeLadder, canTakeOver, newerOwnerWins } = require('../src/bridge-election');
   assert.equal(canTakeOver({ at: 1000 }, 30000, 30000), false);
   assert.equal(canTakeOver({ at: 1000 }, 31000, 30000), true);
   assert.equal(newerOwnerWins({ instance: 'old', epoch: 10 }, { instance: 'new', epoch: 11, port: 17866 }), true);
   assert.equal(newerOwnerWins({ instance: 'new', epoch: 11 }, { instance: 'new', epoch: 12, port: 17866 }), false);
+  const probed = [];
+  const split = await probeBridgeLadder([17865, 17866, 17867], async port => {
+    probed.push(port);
+    if (port === 17867) throw new Error('not listening');
+    return { epoch: port === 17866 ? 11 : 10, instance: String(port) };
+  }, 17865);
+  assert.equal(split.bridge.port, 17866, 'a higher-epoch alternate replaces the responsive recorded owner');
+  assert.deepEqual(probed, [17865, 17866, 17867], 'every ladder port is considered before election');
+  const tied = await probeBridgeLadder([17865, 17866], async port => ({ epoch: 12, instance: String(port) }), 17866);
+  assert.equal(tied.bridge.port, 17866, 'the recorded port is only an equal-epoch tie-breaker');
+  const recovered = await probeBridgeLadder([17865, 17866, 17867], async port => {
+    if (port === 17865) throw new Error('frozen primary');
+    return { epoch: port === 17867 ? 13 : 12, instance: String(port) };
+  }, 17865);
+  assert.equal(recovered.bridge.port, 17867, 'the newest responsive alternate wins after the recorded owner fails');
   let now = 1000;
   const detector = createFrozenDetector({ now: () => now, thresholdMs: 20, minimumFailures: 3, loadSkewMs: 5 });
   detector.heartbeat();

@@ -2,13 +2,15 @@
 
 [English](README.md) | **简体中文**
 
-在 VS Code 里阅读时随手翻译：支持 **Chat 对话**、独立 **Agents 窗口**、**Markdown 预览**、**内嵌浏览器**（包括本地 HTML）等内置页面，以及**其他扩展**的页面和视图（Webview 面板、侧边栏视图、自定义编辑器，如 **PDF 查看器**）。划选文字后把鼠标移到小红点上即可查看翻译；也可以按快捷键翻译鼠标所在段落或整个页面，按键在[侧边栏](#设置侧边栏)中自行设定。
+**在 VS Code 里阅读，就在当前页面翻译。**
 
-- **单词**：查离线词典。
-- **短语、句子和整页**：交给你选择的引擎——AI 模型（通过 VS Code 使用 GitHub Copilot，或填写自己的 OpenAI、Claude、Gemini、DeepSeek、通义千问等 API Key）、无需个人 Key 的免费在线翻译，或者在仅离线模式下完全不发送。
-- **不会改动代码编辑器**：写代码时完全不打扰。
+划选文字后悬停在小红点上，或按快捷键翻译段落和整页。支持 **Chat 与 Agents**、**Markdown 预览**、**内嵌浏览器**（包括本地 HTML）等内置页面，以及 **PDF 查看器**等其他扩展的视图。
 
-> **首次发布整整一个月，1.0 正式版来了。** 这次底层改动不少。如果使用中遇到问题，欢迎通过侧边栏新加入的 **「反馈」** 区告诉我。我会认真查看并跟进。
+- **单词**：英、德语单词可通过离线词典查询中文释义。
+- **句子和整页**：使用 AI 模型或免费在线翻译。可填写自己的 API Key、使用 GitHub Copilot 等 VS Code 模型，也可使用无需个人 Key 的在线服务。仅离线模式只查单词，不发送文本。
+- **不打扰代码编辑器**：写代码时不会触发翻译。
+
+[开始使用](#界面集成的工作原理) · [查看使用场景](#使用场景) · [选择翻译引擎](#翻译引擎)
 
 <picture><img src="docs/images/zh-CN/demo.gif" alt="查单词、翻译句子、段落和整页" width="100%"></picture>
 
@@ -16,27 +18,15 @@
 
 ## 功能
 
-| 功能 | 用法 |
-| --- | --- |
-| **划词悬停翻译** | 划选文字后把鼠标移到红点上。单词查离线词典，其余内容使用所选引擎。点击 ☆ 可收藏到生词本。 |
-| **段落翻译** | 鼠标停在段落上按段落快捷键（默认 **Alt+Z**），再按一次移除译文。 |
-| **全文翻译** | 按全文快捷键（默认 **Alt+W**）翻译当前所在的 Chat 对话、预览或页面，再按一次恢复原文。可选「仅译文」（默认）或「原文译文对照」。 |
-| **其他扩展也能翻** | 支持扩展的 Webview 页面，包括仪表盘、侧边栏视图和自定义编辑器。PDF 中可选文字可以划词查询；不可见文字层不做原位翻译。 |
-| **翻译引擎任你选** | AI、公开免费的在线翻译，或仅用离线词典。见[翻译引擎](#翻译引擎)。 |
-| **Markdown 默认预览** | 在侧边栏一键让 `.md` 文件默认以渲染后的预览打开，再点一次即可撤销。 |
-| **多语言** | 20 种目标语言；界面支持英文、简体中文和德文，默认跟随 VS Code。 |
+- **划词悬停翻译**：划选文字后悬停在红点上。有离线释义的单词查离线词典，其余内容使用所选引擎；点击 ☆ 可收藏到生词本。
+- **段落翻译**：鼠标停在段落上按 **Alt+Z**，再按一次移除译文。
+- **全文翻译**：按 **Alt+W** 翻译当前所在的对话、预览或页面，再按一次恢复原文；可选「仅译文」或「原文译文对照」。
+- **其他扩展也能翻**：支持扩展的 Webview，包括仪表盘、侧边栏视图和自定义编辑器。PDF 中可选文字可以划词查询；不可见文字层不做原位翻译。
+- **翻译引擎任你选**：使用 AI、免费在线服务或仅离线词典，见[翻译引擎](#翻译引擎)。
+- **Markdown 默认预览**：在侧边栏一键让 `.md` 文件默认以渲染后的预览打开，再点一次即可撤销。
+- **多语言**：支持翻译成 20 种语言；界面提供英文、简体中文和德文，默认跟随 VS Code。
 
-### 使用场景
-
-点击图片可查看大图。
-
-| Chat 对话与 Agents 窗口 | Markdown 预览 |
-| --- | --- |
-| <a href="docs/images/zh-CN/scene-chat-agents.png"><img src="docs/images/zh-CN/scene-chat-agents.png" alt="示例 Chat 回答中划选句子并显示翻译弹窗" width="400"></a> | <a href="docs/images/zh-CN/scene-markdown-preview.png"><img src="docs/images/zh-CN/scene-markdown-preview.png" alt="示例 Markdown 预览中的原位段落翻译" width="400"></a> |
-| 划选回答中的句子查看译文。 | 在预览中原位翻译段落。 |
-| **内嵌浏览器：本地 HTML** | **PDF 查看器** |
-| <a href="docs/images/zh-CN/scene-integrated-browser.png"><img src="docs/images/zh-CN/scene-integrated-browser.png" alt="示例内嵌浏览器本地 HTML 页面及翻译弹窗" width="400"></a> | <a href="docs/images/zh-CN/scene-pdf-viewer.png"><img src="docs/images/zh-CN/scene-pdf-viewer.png" alt="示例 PDF 查看器中划选单词并显示词典弹窗" width="400"></a> |
-| 不离开 VS Code 阅读和翻译网页。 | 查询可选文字；不可见文字层不做原位翻译。 |
+以上是默认快捷键，均可在[侧边栏](#设置侧边栏)中修改。
 
 <details>
 <summary><b>支持的页面</b></summary>
@@ -72,6 +62,34 @@
 
 </details>
 
+## 使用场景
+
+从 Chat 回答到 PDF，阅读和翻译始终在同一个页面。点击图片可查看原图。
+
+### Chat 与 Agents
+
+划选回答中的句子，在对话旁直接查看译文。
+
+[![示例 Chat 回答中划选句子并显示翻译弹窗](docs/images/zh-CN/scene-chat-agents.png)](docs/images/zh-CN/scene-chat-agents.png)
+
+### Markdown 预览
+
+在原处翻译段落，同时保留原文。
+
+[![示例 Markdown 预览中的原位段落翻译](docs/images/zh-CN/scene-markdown-preview.png)](docs/images/zh-CN/scene-markdown-preview.png)
+
+### 内嵌浏览器
+
+不离开 VS Code，阅读并翻译本地 HTML 和网页。
+
+[![示例内嵌浏览器本地 HTML 页面及翻译弹窗](docs/images/zh-CN/scene-integrated-browser.png)](docs/images/zh-CN/scene-integrated-browser.png)
+
+### PDF 查看器
+
+查询可选文字；不可见文字层不做原位翻译。
+
+[![示例 PDF 查看器中划选单词并显示词典弹窗](docs/images/zh-CN/scene-pdf-viewer.png)](docs/images/zh-CN/scene-pdf-viewer.png)
+
 ## 设置侧边栏
 
 点击活动栏中的 **文A** 图标，所有设置都在一个面板里：
@@ -82,7 +100,7 @@
 - **快捷键与用法**：录制新快捷键、**在示例页面上试一试**、设置 Markdown 默认以预览打开。点击小红点可调整大小、颜色、边框和形状，也可以换成自己的图片。
 - **翻译** 与 **AI 引擎**（或 **在线翻译**）：引擎、目标语言、全文翻译显示方式、服务商、公开社区模型、API Key 和可选 MyMemory 联系邮箱。
 - **生词本** 与 **离线词典**：收藏的条目及 CSV 导出；词典状态与本地文件选项。
-- **更新提示**：右下角版本提示可选 **以后不再显示**，也能在侧边栏底部重新开启；侧边栏顶部保留温和的版本说明。
+- **更新提示**：补丁版本静默更新；只有大/功能版本在右下角汇总一次期间最重要的小版本变化，可选 **以后不再显示** 并从侧边栏底部重新开启；同一份精简说明也会温和显示在侧边栏顶部。
 
 除 Secret Storage 中的值（API Key、可选 MyMemory 联系邮箱）和在线服务授权外，所有选项都是普通的 VS Code 设置项，可随设置同步。全部设置项和命令可在 VS Code 扩展页的 **功能**（Features）标签中查看。
 
@@ -101,7 +119,7 @@
 
 **VS Code 语言模型**（例如 GitHub Copilot）无需 Key。在侧边栏选择模型，列表与你所用的 Chat 模型选择器一致。第一次翻译时会请求模型使用授权；如果错过了提示，点击 **授权使用** 即可。在你选择模型之前，每次请求临时借用一个小而快的模型，并在结果旁注明。**测速** 会测量你的模型，并把适合翻译的标为 **推荐**；对高级模型的请求会计入 Copilot 高级请求额度。
 
-打开多个 VS Code 窗口时，共享桥不依赖窗口焦点。原 owner 退出、冻结或运行旧构建时，其他窗口会通过三端口梯队、HMAC 挑战、独占锁和冷却安全接管；旧 owner 恢复后会主动退位。
+打开多个 VS Code 窗口时，共享桥不依赖窗口焦点。原 owner 退出、冻结或运行旧构建时，其他窗口会检查整个三端口梯队，通过 HMAC 挑战、独占锁和冷却安全接管。请求超时后会为后续操作选出已验证的替代 owner；只有只读请求或明确的 `503 moved` 响应才会自动重放，避免翻译或生词本操作重复执行。旧 owner 恢复后会主动退位。
 
 **API 服务商**：OpenAI、Anthropic、Gemini、DeepSeek、Qwen、Kimi、Zhipu、SiliconFlow、OpenRouter、Groq、Mistral、Ollama、**LM Studio** 和任何其他 OpenAI 兼容服务。
 
@@ -130,6 +148,7 @@
 - **德译中**：基于 [HanDeDict](https://handedict.zydeo.net/) 整理，约 13 万词条（3 MB），首次查德语单词时下载。
 - 词典只提供中文释义；其他目标语言使用所选引擎。
 - 首次使用时自动下载一次，并用 SHA-256 校验。无法联网时，可从 [GitHub Releases](https://github.com/MusingZone/vscode-translate-anywhere/releases) 安装 `vscode-translate-anywhere-offline-<版本>.vsix`，或在侧边栏点击 **选择文件…** 使用本地 `dictionary.json.gz`。网络受限时，可把 `translateAnywhere.dictionary.downloadUrl` 设为内网镜像。
+- 词典加载期间，保持打开的离线或手动翻译弹窗会在词典就绪后自动更新；自动在线/AI 翻译仍使用所选引擎和原有授权。
 
 </details>
 

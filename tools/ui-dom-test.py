@@ -561,7 +561,8 @@ def integrated_browser_test(browser, ui):
     page.locator("#two").hover()
     page.keyboard.press("Alt+z")
     page.locator("#two > .imt-trans:not(.imt-loading)").wait_for()
-    assert page.evaluate("window.testCalls.filter(x => x === '/ai').length") == before_handover + 2
+    assert page.evaluate("window.testCalls.filter(x => x === '/ai').length") == before_handover + 1
+    assert "temporarily unavailable" in page.locator("#two .imt-trans").inner_text()
     page.locator("#two").hover()
     page.keyboard.press("Alt+z")
     assert page.locator("#two .imt-trans").count() == 0
@@ -798,8 +799,7 @@ def dictionary_loading_test(browser, ui):
     select_text(page, "one", 0, 6)
     page.locator(".imt-dot").wait_for(state="visible")
     page.locator(".imt-dot").hover()
-    page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'The offline dictionary is still loading…'")
-    page.wait_for_function("document.querySelector('.imt-panel p').textContent.startsWith('The offline dictionary is still loading. Try again')")
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'The offline dictionary is still loading. The result will appear automatically.'")
     assert page.locator(".imt-report:visible").count() == 0, "a loading dictionary is not an extension failure"
     page.keyboard.press("Escape")
     page.evaluate("getSelection().removeAllRanges()")
@@ -828,6 +828,182 @@ def dictionary_loading_test(browser, ui):
     assert page.evaluate("window.feedbackPosts.length") == 0
     page.close()
     return "a loading dictionary shows progress, falls back to the chosen engine, is not cached and never reports an error"
+
+
+def dictionary_result_state_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><head><meta charset='utf-8'></head><body><p id='en'>user</p><p id='de'>Häuser</p></body></html>"
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:'offline',surfaces:{browser:true}}}),{headers:{'content-type':'application/json'}});
+      if (route === '/vocab') return new Response(JSON.stringify({saved:false}),{headers:{'content-type':'application/json'}});
+      if (route === '/lookup') {
+        const body = JSON.parse(opts.body);
+        window.lookups.push(body);
+        await new Promise(resolve => setTimeout(resolve, 2400));
+        return new Response(JSON.stringify({found:true,translation:body.lang === 'de' ? 'n. 房屋' : 'n. 使用者 [计] 用户',source:'test'}),{headers:{'content-type':'application/json'}});
+      }
+      return new Response('{}',{headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""window.lookups=[]; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/slow-dictionary-result")
+    page.wait_for_timeout(150)
+    for element, expected in [("en", "n. 使用者 [计] 用户"), ("de", "n. 房屋")]:
+        select_text(page, element)
+        page.locator(".imt-dot").wait_for(state="visible")
+        page.locator(".imt-dot").hover()
+        page.wait_for_timeout(1600)
+        pending_text = page.locator(".imt-panel p").inner_text()
+        page.wait_for_function("(text) => document.querySelector('.imt-panel p').textContent === text", arg=expected, timeout=6000)
+        style = page.evaluate("""() => {
+          const result = document.querySelector('.imt-panel p');
+          const css = getComputedStyle(result);
+          return {muted: result.classList.contains('imt-result-muted'), opacity: css.opacity, fontStyle: css.fontStyle};
+        }""")
+        assert style == {"muted": False, "opacity": "1", "fontStyle": "normal"}, style
+        assert pending_text == "Looking up the offline dictionary…", \
+            "a slow response alone does not prove that the dictionary is loading"
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        page.mouse.move(5, 5)
+    assert [item.get("lang", "en") for item in page.evaluate("window.lookups")] == ["en", "de"]
+    page.close()
+    return "slow English and German hits stay accurate and display as normal text"
+
+
+def dictionary_refresh_test(browser, ui):
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<html><body><p id='one'>user</p><p id='two'>other</p><p id='three'>broken</p><p id='four'>timeout</p><p id='five'>failed</p></body></html>"
+    ))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:'offline',surfaces:{browser:true}}}),{headers:{'content-type':'application/json'}});
+      if (route === '/vocab') return new Response(JSON.stringify({saved:false}),{headers:{'content-type':'application/json'}});
+      if (route === '/lookup') {
+        const body = JSON.parse(opts.body);
+        window.lookups.push(body.text);
+        if (window.mode === 'timeout') { const error = new Error('signal timed out'); error.name = 'TimeoutError'; throw error; }
+        if (window.mode === 'error') return new Response(JSON.stringify({error:'worker crashed'}),{status:500,headers:{'content-type':'application/json'}});
+        const data = window.mode === 'loading' ? {found:false,unavailable:true,loading:true}
+          : window.mode === 'unavailable' ? {found:false,unavailable:true}
+          : {found:true,translation:'found ' + body.text,source:'test'};
+        return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}});
+      }
+      return new Response('{}',{headers:{'content-type':'application/json'}});
+    }"""
+    page.add_init_script(f"""window.mode='loading'; window.lookups=[]; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/dictionary-refresh")
+    page.wait_for_timeout(150)
+    select_text(page, "one")
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.includes('still loading')")
+    page.evaluate("window.mode='ready'")
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'found user'", timeout=5000)
+    assert page.evaluate("window.lookups.filter(word => word === 'user').length") >= 2
+    assert not page.locator(".imt-panel p").evaluate("(el) => el.classList.contains('imt-result-muted')")
+
+    page.keyboard.press("Escape")
+    page.evaluate("getSelection().removeAllRanges(); window.mode='loading'")
+    page.mouse.move(5, 5)
+    select_text(page, "two")
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.includes('still loading')")
+    page.keyboard.press("Escape")
+    page.evaluate("getSelection().removeAllRanges(); window.mode='ready'")
+    before = page.evaluate("window.lookups.length")
+    page.wait_for_timeout(1800)
+    assert page.evaluate("window.lookups.length") == before, "closing the popup must stop automatic retries"
+
+    for element, mode, expected in [("three", "unavailable", "unavailable"), ("four", "timeout", "timed out")]:
+        page.evaluate("(mode) => window.mode=mode", mode)
+        page.mouse.move(5, 5)
+        select_text(page, element)
+        page.locator(".imt-dot").wait_for(state="visible")
+        page.locator(".imt-dot").hover()
+        page.wait_for_function("(text) => document.querySelector('.imt-panel p').textContent.toLowerCase().includes(text)", arg=expected)
+        assert "still loading" not in page.locator(".imt-panel p").inner_text().lower()
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+
+    page.evaluate("window.mode='loading'")
+    page.mouse.move(5, 5)
+    select_text(page, "five")
+    page.locator(".imt-dot").wait_for(state="visible")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.includes('still loading')")
+    page.evaluate("window.mode='error'")
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.startsWith('Lookup failed:')", timeout=5000)
+    assert not page.locator(".imt-panel p").evaluate("(el) => el.classList.contains('imt-result-muted')")
+    assert page.locator(".imt-report:visible").count() == 1
+    page.close()
+    return "a truly loading lookup refreshes itself and stops when closed; missing dictionaries and timeouts are distinguished"
+
+
+def dictionary_manual_fallback_test(browser, ui):
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:'en',translationEngine:'online',autoAI:window.autoAI,surfaces:{browser:true}}}),{headers:{'content-type':'application/json'}});
+      if (route === '/vocab') return new Response(JSON.stringify({saved:false}),{headers:{'content-type':'application/json'}});
+      if (route === '/lookup') {
+        window.lookups++;
+        if (window.scenario === 'late-error') {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          return new Response(JSON.stringify({error:'worker crashed'}),{status:500,headers:{'content-type':'application/json'}});
+        }
+        return new Response(JSON.stringify({found:false,unavailable:true,loading:true}),{headers:{'content-type':'application/json'}});
+      }
+      if (route === '/ai') { window.aiCalls++; return new Response(JSON.stringify({translation:'ONLINE RESULT',source:'test'}),{headers:{'content-type':'application/json'}}); }
+      return new Response('{}',{headers:{'content-type':'application/json'}});
+    }"""
+    for scenario, automatic in [("loading", False), ("late-error", False), ("loading", True)]:
+        page = browser.new_page(viewport={"width": 900, "height": 600})
+        page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body="<html><body><p id='word'>user</p></body></html>"))
+        page.add_init_script(f"""window.scenario={json.dumps(scenario)}; window.autoAI={json.dumps(automatic)}; window.lookups=0; window.aiCalls=0; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+        page.goto(ORIGIN + "/dictionary-fallback")
+        page.wait_for_timeout(150)
+        select_text(page, "word")
+        page.locator(".imt-dot").wait_for(state="visible")
+        page.locator(".imt-dot").hover()
+        if not automatic:
+            if scenario == "loading":
+                page.wait_for_function("document.querySelector('.imt-panel p').textContent.includes('still loading')")
+            page.locator(".imt-ai").click()
+        page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'ONLINE RESULT'")
+        page.wait_for_timeout(1750)
+        assert page.locator(".imt-panel p").inner_text() == "ONLINE RESULT"
+        assert page.evaluate("window.lookups") == 1, "fallback must cancel loading refreshes and stale-error retries"
+        assert page.evaluate("window.aiCalls") == 1
+        assert page.locator(".imt-report:visible").count() == 0
+        page.close()
+    return "manual and automatic fallback stop refreshes; a late lookup failure cannot overwrite the translation"
+
+
+def dictionary_localized_unavailable_test(browser, ui):
+    for locale, expected in [("zh", "不可用"), ("de", "nicht verfügbar")]:
+        page = browser.new_page(viewport={"width": 900, "height": 600})
+        page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body="<html><body><p id='word'>user</p></body></html>"))
+        adapter = """async (url) => {
+          const route = new URL(url).pathname;
+          if (route === '/status') return new Response(JSON.stringify({enabled:true,settings:{targetLanguage:'zh-CN',uiLanguage:window.locale,translationEngine:'offline',surfaces:{browser:true}}}),{headers:{'content-type':'application/json'}});
+          if (route === '/lookup') return new Response(JSON.stringify({found:false,unavailable:true}),{headers:{'content-type':'application/json'}});
+          return new Response('{}',{headers:{'content-type':'application/json'}});
+        }"""
+        page.add_init_script(f"""window.locale={json.dumps(locale)}; ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+        page.goto(ORIGIN + "/dictionary-unavailable")
+        page.wait_for_timeout(150)
+        select_text(page, "word")
+        page.locator(".imt-dot").wait_for(state="visible")
+        page.locator(".imt-dot").hover()
+        page.wait_for_function("(text) => document.querySelector('.imt-panel p').textContent.includes(text)", arg=expected)
+        page.close()
+    return "dictionary-unavailable messages are localized in Chinese and German"
 
 
 def paragraph_failure_report_test(browser, ui):
@@ -965,12 +1141,13 @@ def background_page_session_test(browser, ui):
     page.keyboard.press("Alt+w")
     page.wait_for_function("window.requests.length >= 3")
     page.evaluate("window.testFocused=false; window.failNext=true; window.dispatchEvent(new Event('focus')); window.releaseTranslations()")
-    page.wait_for_function("window.requests.length === 9")
+    page.wait_for_function("window.requests.length === 8")
     assert page.evaluate("window.refused"), "handover connection refusal was not exercised"
     assert page.evaluate("window.requests.every(request => !Object.hasOwn(request, 'session'))"), page.evaluate("window.requests")
-    page.locator("p[data-imt-placed]").last.wait_for()
+    page.wait_for_function("document.querySelectorAll('p[data-imt-placed]').length === 7")
+    assert page.locator(".imt-trans").filter(has_text="Translation failed").count() == 1
     page.close()
-    return "queued full-page work uses a stable bridge across focus changes and reconnects after a transient refusal"
+    return "queued full-page work stays focus-independent and does not replay an ambiguous AI request"
 
 
 def extension_webview_test(browser, handle, ui, status):
@@ -2878,7 +3055,7 @@ def failover_proof_test(browser, ui):
         if port == 17865 and path == "/lookup":
             return route.fulfill(status=503, headers=headers, body=json.dumps({"moved": 17867, "error": "Bridge ownership moved"}))
         if port == 17865:
-            return route.abort("connectionfailed") if url.query else route.fulfill(status=500, headers=headers, body=json.dumps({"error": "dead"}))
+            return route.abort("connectionfailed")
         if path == "/status":
             return route.fulfill(status=200, headers=headers, body=json.dumps({"enabled": True, "settings": {"uiLanguage": "en", "targetLanguage": "zh-CN", "translationEngine": "offline", "surfaces": {"markdownPreview": True}}}))
         if path == "/lookup": return route.fulfill(status=200, headers=headers, body=json.dumps({"found": True, "translation": "new owner", "source": "test"}))
@@ -2887,7 +3064,7 @@ def failover_proof_test(browser, ui):
     page.goto("http://127.0.0.1:17865/page")
     endpoints = ["http://127.0.0.1:17865", "http://127.0.0.1:17866", "http://127.0.0.1:17867"]
     page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': endpoints[0], 'endpoints': endpoints, 'token': token})});")
-    page.wait_for_timeout(50)
+    page.wait_for_timeout(200)
     select_text(page, "p1", 0, 7)
     page.locator(".imt-dot").hover()
     page.wait_for_function("document.querySelector('.imt-panel p').textContent === 'new owner'", timeout=8000)
@@ -2895,6 +3072,112 @@ def failover_proof_test(browser, ui):
     assert any(port == 17866 and path == "/lookup" and supplied == token for port, path, supplied in seen), seen
     page.close()
     return "renderer selects the newest verified endpoint and never sends a token to a wrong-proof squatter"
+
+
+def frozen_stream_failover_test(browser, ui):
+    page = browser.new_page(viewport={"width": 800, "height": 600})
+    page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body=PAGE))
+    page.goto("http://127.0.0.1:8000/frozen-stream")
+    token = "stream-secret"
+    endpoints = ["http://127.0.0.1:17865", "http://127.0.0.1:17866"]
+    adapter = """async (url, options={}) => {
+      const target = new URL(url);
+      const port = Number(target.port);
+      const json = (value, status=200) => new Response(JSON.stringify(value), {
+        status, headers: {'content-type': 'application/json'}
+      });
+      if (target.pathname === '/status' && !target.searchParams.has('nonce')) {
+        return json({enabled:true, version:'test', settings:{
+          targetLanguage:'zh-CN', translationEngine:'ai', uiLanguage:'en', autoAI:false,
+          shortcuts:{paragraph:'Alt+Z', fullPage:'Alt+W'},
+          surfaces:{markdownPreview:true}
+        }});
+      }
+      if (target.pathname === '/status') {
+        if (port === 17865) throw new TypeError('frozen primary status');
+        const epoch = 22;
+        const nonce = target.searchParams.get('nonce');
+        const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('stream-secret'), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
+        const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${nonce}${port}${epoch}`));
+        const proof = [...new Uint8Array(signature)].map(value => value.toString(16).padStart(2,'0')).join('');
+        return json({epoch, proof});
+      }
+      if (target.pathname === '/ai' && port === 17865) {
+        window.frozenPrimaryAttempts = (window.frozenPrimaryAttempts || 0) + 1;
+        if (window.primaryAIError === 'stream') {
+          return new Response(JSON.stringify({error:'provider stream failed', code:'STREAM_FAILED'}) + '\\n', {
+            status: 200, headers: {'content-type': 'application/x-ndjson'}
+          });
+        }
+        if (window.primaryAIError === 'http') {
+          return json({error:'provider request failed', code:'PROVIDER_FAILED'}, 500);
+        }
+        return new Promise((_resolve, reject) => {
+          const abort = () => {
+            window.frozenPrimaryAborts = (window.frozenPrimaryAborts || 0) + 1;
+            reject(options.signal.reason || new Error('frozen request aborted'));
+          };
+          if (options.signal?.aborted) abort();
+          else options.signal?.addEventListener('abort', abort, {once:true});
+        });
+      }
+      if (target.pathname === '/ai') {
+        window.replacementAIRequests = (window.replacementAIRequests || 0) + 1;
+        return json({translation:'Recovered by the next window.', source:'replacement owner'});
+      }
+      return json({});
+    }"""
+    config = {
+        "endpoint": endpoints[0], "endpoints": endpoints, "token": token,
+        "bridgeStreamTimeoutMs": 50
+    }
+    page.add_script_tag(content=f"({ui})({json.dumps(config)},{adapter});")
+    page.wait_for_timeout(100)
+    select_text(page, "p1", 0, 7)
+    page.locator(".imt-dot").hover()
+    page.evaluate("window.primaryAIError='stream'")
+    page.locator(".imt-ai").click()
+    page.wait_for_timeout(300)
+    first = page.evaluate("""() => ({
+      attempts: window.frozenPrimaryAttempts,
+      replacement: window.replacementAIRequests,
+      panel: document.querySelector('.imt-panel')?.innerText || '',
+      buttonDisabled: document.querySelector('.imt-ai')?.disabled
+    })""")
+    assert "provider stream failed" in first["panel"], first
+    terminal = page.evaluate("""() => ({
+      attempts: window.frozenPrimaryAttempts,
+      replacement: window.replacementAIRequests
+    })""")
+    assert terminal == {"attempts": 1, "replacement": None}, terminal
+    page.evaluate("window.primaryAIError='http'")
+    page.locator(".imt-ai").click()
+    page.wait_for_function("document.querySelector('.imt-panel p')?.textContent.includes('provider request failed')")
+    terminal = page.evaluate("""() => ({
+      attempts: window.frozenPrimaryAttempts,
+      replacement: window.replacementAIRequests
+    })""")
+    assert terminal == {"attempts": 2, "replacement": None}, terminal
+    page.evaluate("window.primaryAIError='timeout'")
+    page.locator(".imt-ai").click()
+    page.wait_for_function("window.frozenPrimaryAttempts === 3 && window.frozenPrimaryAborts === 1")
+    after_timeout = page.evaluate("""() => ({
+      attempts: window.frozenPrimaryAttempts,
+      aborts: window.frozenPrimaryAborts,
+      replacement: window.replacementAIRequests
+    })""")
+    assert after_timeout == {"attempts": 3, "aborts": 1, "replacement": None}, after_timeout
+    page.locator(".imt-ai").click()
+    page.wait_for_function("document.querySelector('.imt-panel p')?.textContent === 'Recovered by the next window.'")
+    state = page.evaluate("""() => ({
+      attempts: window.frozenPrimaryAttempts,
+      aborts: window.frozenPrimaryAborts,
+      replacement: window.replacementAIRequests
+    })""")
+    assert state == {"attempts": 3, "aborts": 1, "replacement": 1}, state
+    page.close()
+    return "terminal AI errors are not replayed; a timeout selects a verified owner for the next request"
+
 
 def runtime_hot_swap_test(browser):
     stub = (ROOT / "src" / "stub.js").read_text(encoding="utf-8")
@@ -3237,12 +3520,17 @@ def main():
         results["lookup_retry_recovery"] = lookup_retry_recovery_test(browser, ui)
         results["error_report_link"] = error_report_link_test(browser, ui)
         results["dictionary_loading"] = dictionary_loading_test(browser, ui)
+        results["dictionary_result_state"] = dictionary_result_state_test(browser, ui)
+        results["dictionary_refresh"] = dictionary_refresh_test(browser, ui)
+        results["dictionary_manual_fallback"] = dictionary_manual_fallback_test(browser, ui)
+        results["dictionary_localized_unavailable"] = dictionary_localized_unavailable_test(browser, ui)
         results["paragraph_failure_report"] = paragraph_failure_report_test(browser, ui)
         results["browser_bridge_timeout_warning"] = browser_bridge_timeout_warning_test(browser, ui)
         results["browser_relay_replacement"] = browser_relay_replacement_test(browser, ui)
         results["background_page_session"] = background_page_session_test(browser, ui)
         results["online_consent_card"] = consent_card_test(browser, ui)
         results["renderer_failover_proof"] = failover_proof_test(browser, ui)
+        results["frozen_stream_failover"] = frozen_stream_failover_test(browser, ui)
         results["runtime_hot_swap"] = runtime_hot_swap_test(browser)
         results["release_notes"] = release_notes_test(browser, handle, ui, status)
         results["customization_and_surfaces"] = customization_and_surfaces_test(browser, handle, ui, status)

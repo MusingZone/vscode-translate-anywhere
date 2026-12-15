@@ -2,13 +2,15 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Translate what you read in VS Code: **Chat**, the **Agents window**, **Markdown preview**, the **integrated browser** (including local HTML), and other built-in pages, plus the pages and views of **other extensions** (webview panels, sidebar views, custom editors such as a **PDF viewer**). Select text and hover the small red dot, or press a key to translate the paragraph under the mouse or the whole page. You pick the keys in the [sidebar](#settings-sidebar).
+**Read in VS Code. Translate right where you are.**
 
-- **Words** come from an offline dictionary.
-- **Phrases, sentences and pages** go to the engine you choose: an AI model (GitHub Copilot through VS Code, or your own OpenAI, Claude, Gemini, DeepSeek, Qwen… key), a free Online service that needs no personal key, or nothing at all in offline-only mode.
-- **Text editors are never touched.** Nothing happens while you write code.
+Select text and hover the red dot, or use a shortcut to translate a paragraph or the whole page. It works in **Chat and Agents**, **Markdown preview**, the **integrated browser** (including local HTML), other built-in pages, and extension views such as **PDF viewers**.
 
-> **Version 1.0, one month after the first public release.** There have been many changes under the hood. If you run into a problem, let me know through the new **Feedback** section in the sidebar. I’ll take a look and follow up.
+- **Words:** look up English and German words in the offline Chinese dictionaries.
+- **Sentences and pages:** use an AI model or a free online service. Bring your own API key, use a VS Code model such as GitHub Copilot, or use a service without a personal key. Offline-only mode looks up words without sending text.
+- **Your editor stays untouched:** nothing happens while you write code.
+
+[Get started](#how-the-integration-works) · [See it in context](#see-it-in-context) · [Choose an engine](#translation-engines)
 
 <picture><img src="docs/images/en/demo.gif" alt="Look up a word, translate a sentence, a paragraph and the whole page" width="100%"></picture>
 
@@ -16,27 +18,15 @@ Translate what you read in VS Code: **Chat**, the **Agents window**, **Markdown 
 
 ## Features
 
-| Feature | How |
-| --- | --- |
-| **Select & hover** | Select text, then hover the red dot. Words use the offline dictionary; anything else uses the selected engine. Click ☆ to save the entry to your vocabulary book. |
-| **Paragraph translation** | Hover a paragraph and press the paragraph key (**Alt+Z** by default). Press again to remove the translation. |
-| **Full-page translation** | Press the full-page key (**Alt+W** by default) to translate the Chat conversation, preview or page you are working in; press again to restore. Show the translation only (default) or both languages. |
-| **Other extensions too** | Translate content in extension webviews, including dashboards, sidebar views and custom editors. Selectable PDF text can be looked up; invisible text layers are not translated in place. |
-| **Your choice of engine** | AI, a free public Online service, or the offline dictionary only. See [Translation engines](#translation-engines). |
-| **Markdown as preview** | One click in the sidebar makes `.md` files open as a rendered preview by default; one more click undoes it. |
-| **Your languages** | 20 target languages. The interface is in English, Simplified Chinese or German and follows VS Code by default. |
+- **Select & hover:** select text, then hover the red dot. Words use the offline dictionary when available; other text uses the selected engine. Click ☆ to save an entry to your vocabulary book.
+- **Paragraph translation:** point at a paragraph and press **Alt+Z**; press again to remove the translation.
+- **Full-page translation:** press **Alt+W** to translate the conversation, preview or page you are reading; press again to restore it. Show the translation only or both languages.
+- **Other extensions too:** translate extension webviews, including dashboards, sidebar views and custom editors. Selectable PDF text can be looked up; invisible text layers are not translated in place.
+- **Your choice of engine:** use AI, a free online service or the offline dictionary only. See [Translation engines](#translation-engines).
+- **Markdown as preview:** make `.md` files open as a rendered preview with one click in the sidebar; click again to undo.
+- **Your languages:** translate into 20 languages. The interface follows VS Code and is available in English, Simplified Chinese and German.
 
-### See it in context
-
-Click an image to see it full size.
-
-| Chat & Agents window | Markdown preview |
-| --- | --- |
-| <a href="docs/images/en/scene-chat-agents.png"><img src="docs/images/en/scene-chat-agents.png" alt="Example Chat answer with a selected sentence and translation popup" width="400"></a> | <a href="docs/images/en/scene-markdown-preview.png"><img src="docs/images/en/scene-markdown-preview.png" alt="Example Markdown preview with a translated paragraph" width="400"></a> |
-| Select a sentence in an answer. | Translate a paragraph in place. |
-| **Integrated browser: local HTML** | **PDF viewer** |
-| <a href="docs/images/en/scene-integrated-browser.png"><img src="docs/images/en/scene-integrated-browser.png" alt="Example local HTML page in the integrated browser with a translation popup" width="400"></a> | <a href="docs/images/en/scene-pdf-viewer.png"><img src="docs/images/en/scene-pdf-viewer.png" alt="Example PDF viewer with a selected word and dictionary popup" width="400"></a> |
-| Read and translate without leaving VS Code. | Look up selectable text; invisible text layers are not translated in place. |
+Both shortcuts are defaults and can be changed in the [sidebar](#settings-sidebar).
 
 <details>
 <summary><b>Where it works</b></summary>
@@ -72,6 +62,34 @@ Turn any surface off under **Where to translate…** in the sidebar footer.
 
 </details>
 
+## See it in context
+
+From a Chat answer to a PDF, translation appears right where you are reading. Select an image to open it full size.
+
+### Chat & Agents
+
+Select a sentence to see its translation alongside the conversation.
+
+[![Example Chat answer with a selected sentence and translation popup](docs/images/en/scene-chat-agents.png)](docs/images/en/scene-chat-agents.png)
+
+### Markdown preview
+
+Translate a paragraph in place while keeping the original visible.
+
+[![Example Markdown preview with a translated paragraph](docs/images/en/scene-markdown-preview.png)](docs/images/en/scene-markdown-preview.png)
+
+### Integrated browser
+
+Read and translate local HTML pages and websites without leaving VS Code.
+
+[![Example local HTML page in the integrated browser with a translation popup](docs/images/en/scene-integrated-browser.png)](docs/images/en/scene-integrated-browser.png)
+
+### PDF viewer
+
+Look up selectable text; invisible text layers are not translated in place.
+
+[![Example PDF viewer with a selected word and dictionary popup](docs/images/en/scene-pdf-viewer.png)](docs/images/en/scene-pdf-viewer.png)
+
 ## Settings sidebar
 
 Click the **文A** icon in the Activity Bar. Everything is in one panel:
@@ -82,7 +100,7 @@ Click the **文A** icon in the Activity Bar. Everything is in one panel:
 - **Shortcuts & how to use**: record new shortcuts, **Try it on a sample page**, open Markdown as a preview by default. Click the red dot to change its size, color, border and shape, or use your own image.
 - **Translation** and **AI engine** (or **Online translation**): engine, target language, full-page mode, provider, public/community model and optional MyMemory contact email.
 - **Vocabulary** and **Offline dictionary**: saved entries with CSV export; dictionary status and a local file option.
-- **Update notices**: a bottom-right release notification can be dismissed with **Don't show again** and re-enabled from the bottom of this sidebar; the quiet inline version note remains available.
+- **Update notices**: patch releases stay silent. Major/minor feature releases show one concise bottom-right summary of the most important intervening patches, which can be dismissed with **Don't show again** and re-enabled from the sidebar footer; the same summary also appears quietly in the sidebar.
 
 Every option except Secret Storage values (API keys and the optional MyMemory contact email) and online-service permissions is an ordinary VS Code setting that syncs with Settings Sync. All settings and commands are listed on the extension's **Features** tab in VS Code.
 
@@ -101,7 +119,7 @@ Words found in the offline dictionary are always answered locally. Everything el
 
 **VS Code language models** (for example GitHub Copilot) need no key. Pick a model in the sidebar; the list matches the Chat model picker you use. The first translation asks for permission to use the model; if you dismissed that prompt, click **Allow access**. Until you pick a model, each request borrows a small, fast one and labels the result as temporary. **Test speed** times your models and marks those suited to translation as **Recommended**; requests to premium models count toward your Copilot premium-request quota.
 
-With multiple VS Code windows, the authenticated bridge is focus-independent. If its owner exits, freezes or becomes an older build, another window uses the three-port owner ladder, verifies the candidate with an HMAC challenge, and takes over after the safety cooldown; the old owner steps down when it resumes.
+With multiple VS Code windows, the authenticated bridge is focus-independent. If its owner exits, freezes or becomes an older build, another window checks the whole three-port owner ladder, verifies the candidate with an HMAC challenge, and takes over after the safety cooldown. Timeouts select a verified replacement for later requests; only read-only work or an explicit `503 moved` response is replayed. The old owner steps down when it resumes.
 
 **API providers:** [OpenAI](https://platform.openai.com/api-keys), [Anthropic Claude](https://console.anthropic.com/settings/keys), [Google Gemini](https://aistudio.google.com/apikey), [DeepSeek](https://platform.deepseek.com/api_keys), [Alibaba Qwen](https://bailian.console.aliyun.com/?apiKey=1), [Moonshot Kimi](https://platform.moonshot.cn/console/api-keys), [Zhipu GLM](https://open.bigmodel.cn/usercenter/apikeys), [SiliconFlow](https://cloud.siliconflow.cn/account/ak), [OpenRouter](https://openrouter.ai/keys), [Groq](https://console.groq.com/keys), [Mistral AI](https://console.mistral.ai/api-keys), Ollama (local, no key) and **Custom** for any OpenAI-compatible endpoint (LM Studio, vLLM, a company gateway…).
 
@@ -130,6 +148,7 @@ With multiple VS Code windows, the authenticated bridge is focus-independent. If
 - **German → Chinese:** derived from [HanDeDict](https://handedict.zydeo.net/), about 130,000 entries (3 MB), downloaded on the first German lookup.
 - Dictionaries give Chinese definitions only; other target languages use the selected engine.
 - They download once on first use and are verified with SHA-256. Without network access, install the `vscode-translate-anywhere-offline-<version>.vsix` package from [GitHub Releases](https://github.com/MusingZone/vscode-translate-anywhere/releases), or click **Choose file…** in the sidebar to use a local `dictionary.json.gz`. Behind a firewall, set `translateAnywhere.dictionary.downloadUrl` to an internal mirror.
+- If a dictionary is still loading, an open offline/manual popup updates automatically when it is ready. Automatic Online/AI fallback still uses the selected engine and its existing permission.
 
 </details>
 

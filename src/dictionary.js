@@ -46,10 +46,23 @@ class Dictionary {
   }
 
   // Off-thread read/decompress so the bridge stays responsive to other windows during startup.
-  static async load(file, language = 'en', { signal } = {}) {
-    const dictionary = new WorkerDictionary(file, language, signal);
-    await dictionary.ready;
-    return dictionary;
+  static async load(file, language = 'en', { signal, knownEntryCount, timeoutMs = 60000 } = {}) {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new RangeError('Dictionary load timeout must be positive.');
+    const dictionary = new WorkerDictionary(file, language, signal, knownEntryCount);
+    const timer = setTimeout(() => {
+      const error = new Error('Dictionary load timed out.');
+      error.name = 'TimeoutError';
+      dictionary.dispose(error);
+    }, timeoutMs);
+    try {
+      await dictionary.ready;
+      return dictionary;
+    } catch (error) {
+      dictionary.dispose(error);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   lookup(text) {
@@ -87,15 +100,16 @@ class Dictionary {
 }
 
 class WorkerDictionary {
-  constructor(file, language, signal) {
+  constructor(file, language, signal, knownEntryCount) {
     this.entryCount = 0;
     this.pending = new Map();
     this.nextId = 0;
+    this.requestTimeoutMs = 10000;
     this.disposed = false;
     this.failure = undefined;
     this.signal = signal;
     this.worker = new Worker(path.join(__dirname, 'dictionary-worker.js'), {
-      workerData: { file, language }
+      workerData: { file, language, knownEntryCount }
     });
     this.ready = new Promise((resolve, reject) => {
       this.resolveReady = resolve;
@@ -133,16 +147,21 @@ class WorkerDictionary {
     const pending = this.pending.get(message.id);
     if (!pending) return;
     this.pending.delete(message.id);
+    clearTimeout(pending.timer);
     if (message.type === 'error') pending.reject(new Error(message.message || 'Dictionary lookup failed.'));
     else pending.resolve(message.result);
   }
 
   fail(error) {
-    if (this.disposed && this.failure) return;
+    if (this.disposed || this.failure) return;
     this.failure = error;
     this.rejectReady?.(error);
-    for (const pending of this.pending.values()) pending.reject(error);
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
     this.pending.clear();
+    this.onFailure?.(error);
   }
 
   request(type, data = {}) {
@@ -151,9 +170,16 @@ class WorkerDictionary {
     }
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        const error = new Error('Dictionary lookup timed out.');
+        error.name = 'TimeoutError';
+        this.fail(error);
+        this.dispose(error);
+      }, this.requestTimeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
       try { this.worker.postMessage({ id, type, ...data }); }
       catch (error) {
+        clearTimeout(timer);
         this.pending.delete(id);
         reject(error);
       }
@@ -168,7 +194,10 @@ class WorkerDictionary {
     this.disposed = true;
     this.failure = error || new Error('Dictionary worker is closed.');
     this.rejectReady?.(this.failure);
-    for (const pending of this.pending.values()) pending.reject(this.failure);
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(this.failure);
+    }
     this.pending.clear();
     this.signal?.removeEventListener('abort', this.abort);
     this.worker.terminate().catch(() => {});

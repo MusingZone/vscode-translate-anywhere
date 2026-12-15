@@ -45,7 +45,7 @@ async function activate(options = {}) {
     subscriptions: [],
     globalStorageUri: { fsPath: path.join(folder, 'state') },
     extensionUri: { fsPath: root },
-    extension: { packageJSON: require('../package.json'), id: 'musingzone.vscode-translate-anywhere' },
+    extension: { packageJSON: { ...require('../package.json'), ...(options.version ? { version: options.version } : {}) }, id: 'musingzone.vscode-translate-anywhere' },
     asAbsolutePath: file => path.join(root, file),
     globalState: {
       get: (key, fallback) => h.stored.has(key) ? h.stored.get(key) : fallback,
@@ -155,8 +155,9 @@ async function activate(options = {}) {
       PORT: 0, compareVersions: realBridge.compareVersions,
       createBridge: bridgeOptions => createBridge(bridgeOptions, h)
     },
-    './dictionary': { Dictionary: { load: async () => {
+    './dictionary': { Dictionary: { load: async (file, language, loadOptions) => {
       h.dictionaryLoads++;
+      if (options.dictionaryLoad) return options.dictionaryLoad({ file, language, loadOptions, h });
       return { lookup: text => ({ found: true, translation: text }), dispose: () => { h.dictionaryDisposals++; } };
     } } },
     ...(options.dictionaryStore ? { './dictionary-store': { ...realRequire('./dictionary-store'), ...options.dictionaryStore } } : {}),
@@ -548,6 +549,7 @@ test('activation makes reload the recommended first action and explains the Chat
 
 test('upgrades get one short 1.1 note; first installs only get the welcome', async () => {
   const upgraded = await activate({
+    version: '1.1.0',
     values: { 'integration.enabled': true, 'integration.autoRepair': false },
     releaseNoticeShown: false
   });
@@ -563,7 +565,7 @@ test('upgrades get one short 1.1 note; first installs only get the welcome', asy
     assert.equal((await upgraded.panelApi.state()).releaseLine, false);
   } finally { upgraded.dispose(); }
 
-  const fresh = await activate({ values: { 'integration.enabled': false }, firstInstall: true });
+  const fresh = await activate({ version: '1.1.0', values: { 'integration.enabled': false }, firstInstall: true });
   try {
     await flush();
     assert.equal(fresh.infos.length, 1, 'only the welcome is shown');
@@ -574,8 +576,24 @@ test('upgrades get one short 1.1 note; first installs only get the welcome', asy
   } finally { fresh.dispose(); }
 });
 
+test('patch releases stay quiet and leave milestone notes available for the next feature version', async () => {
+  const patch = await activate({
+    version: '1.1.1',
+    values: { 'integration.enabled': true, 'integration.autoRepair': false },
+    releaseNoticeShown: false
+  });
+  try {
+    await flush();
+    assert.equal(patch.infos.some(message => message.includes('Translate Anywhere 1.1')), false);
+    assert.equal((await patch.panelApi.state()).releaseLine, false);
+    assert.equal((await patch.panelApi.state()).releaseLineText, '');
+    assert.equal(patch.stored.get('releaseNotice.1.1.1'), undefined);
+  } finally { patch.dispose(); }
+});
+
 test('release notifications can be disabled without losing the quiet sidebar note', async () => {
   const quiet = await activate({
+    version: '1.1.0',
     values: {
       'integration.enabled': true, 'integration.autoRepair': false,
       'notifications.releaseNotes': false
@@ -590,6 +608,7 @@ test('release notifications can be disabled without losing the quiet sidebar not
   } finally { quiet.dispose(); }
 
   const dismissed = await activate({
+    version: '1.1.0',
     values: { 'integration.enabled': true, 'integration.autoRepair': false },
     releaseNoticeShown: false,
     info: items => items.find(item => item === "Don't show again")
@@ -785,6 +804,103 @@ test('dictionary download failure offers Report Issue with a sanitized prefill',
   } finally { h.dispose(); }
 });
 
+test('dictionary downloads report loading until each language is ready', async () => {
+  const ready = new Set();
+  const downloads = new Map();
+  const h = await activate({
+    dictionaryStore: {
+      locateDictionary: ({ name = 'dictionary' }) => ready.has(name) ? { file: name, kind: 'downloaded' } : null,
+      downloadDictionary: ({ name = 'dictionary' }) => new Promise(resolve => downloads.set(name, resolve))
+    }
+  });
+  try {
+    await flush();
+    const english = await h.bridge.dictionary.lookup('user', 'en');
+    const german = await h.bridge.dictionary.lookup('Häuser', 'de');
+    assert.equal(english.unavailable, true);
+    assert.equal(english.loading, true);
+    assert.equal(german.unavailable, true);
+    assert.equal(german.loading, true);
+    for (const [name, resolve] of downloads) {
+      ready.add(name);
+      resolve({ file: name, url: 'https://example.test/dictionary' });
+    }
+    await flush();
+    assert.equal((await h.bridge.dictionary.lookup('user', 'en')).found, true);
+    assert.equal((await h.bridge.dictionary.lookup('Häuser', 'de')).found, true);
+  } finally {
+    for (const [name, resolve] of downloads) {
+      ready.add(name);
+      resolve({ file: name, url: 'https://example.test/dictionary' });
+    }
+    await flush();
+    h.dispose();
+  }
+});
+
+test('a lookup that starts an English dictionary download returns loading immediately', async () => {
+  let downloaded = false;
+  let finishDownload;
+  const h = await activate({
+    values: { 'dictionary.autoDownload': false },
+    dictionaryStore: {
+      locateDictionary: () => downloaded ? { file: 'dictionary', kind: 'downloaded' } : null,
+      downloadDictionary: () => new Promise(resolve => { finishDownload = resolve; })
+    }
+  });
+  try {
+    await flush();
+    assert.equal((await h.panelApi.state()).dictionary.status, 'missing');
+    h.values.set('dictionary.autoDownload', true);
+    let answered = false;
+    const lookup = h.bridge.dictionary.lookup('user', 'en').then(result => { answered = true; return result; });
+    await flush();
+    assert.equal(answered, true, 'the first lookup must not wait for the download');
+    const result = await lookup;
+    assert.equal(result.unavailable, true);
+    assert.equal(result.loading, true);
+    downloaded = true;
+    finishDownload({ file: 'dictionary', url: 'https://example.test/dictionary' });
+    await flush();
+    assert.equal((await h.bridge.dictionary.lookup('user', 'en')).found, true);
+  } finally {
+    downloaded = true;
+    finishDownload?.({ file: 'dictionary', url: 'https://example.test/dictionary' });
+    await flush();
+    h.dispose();
+  }
+});
+
+test('a failed dictionary worker is released and the next lookup can load a replacement', async () => {
+  const workers = [];
+  const h = await activate({
+    dictionaryLoad: ({ language }) => {
+      const worker = {
+        language, disposed: false,
+        lookup: text => ({ found: true, translation: `${language}:${text}` }),
+        dispose() { this.disposed = true; }
+      };
+      workers.push(worker);
+      return worker;
+    }
+  });
+  try {
+    await flush();
+    await h.bridge.dictionary.lookup('Häuser', 'de');
+    for (const language of ['en', 'de']) {
+      const worker = workers.find(item => item.language === language && !item.disposed);
+      assert.equal(typeof worker.onFailure, 'function');
+      worker.onFailure(new Error(`${language} worker crashed`));
+      assert.equal(worker.disposed, true);
+      const state = await h.panelApi.state();
+      assert.equal((language === 'en' ? state.dictionary : state.germanDictionary).status, 'error');
+      const word = language === 'en' ? 'user' : 'Häuser';
+      assert.equal((await h.bridge.dictionary.lookup(word, language)).translation, `${language}:${word}`);
+      assert.equal(workers.filter(item => item.language === language).length, 2);
+    }
+  } finally { h.dispose(); }
+});
+
 test('feedback handoff is claimed only by a focused window and stale requests are discarded', async () => {
   const h = await activate({ focused: false, values: { 'integration.enabled': false } });
   try {
@@ -945,7 +1061,7 @@ test('a newer window takes over the bridge from an owner that supports handover'
   try {
     // Startup runs after activate() returns; the handover retries listening on a 100 ms cadence.
     for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.deepEqual(h.bridgeFetches, ['/status', '/status', '/status', '/handover']);
     assert.ok(h.bridge, 'this window now owns the bridge');
     assert.equal((await h.panelApi.state()).staleBridge, '');
     assert.equal(h.warnings.length, 0);
@@ -960,7 +1076,7 @@ test('an owner too old for handover gets one genuine package-version warning', a
   });
   try {
     await flush();
-    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.deepEqual(h.bridgeFetches, ['/status', '/status', '/status', '/handover']);
     assert.equal(h.bridge, undefined);
     assert.equal((await h.panelApi.state()).staleBridge, '0.6.5');
     assert.equal(h.warnings.length, 1);
@@ -988,12 +1104,65 @@ test('a same-version build mismatch requests timestamped handover and takes owne
   });
   try {
     for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.deepEqual(h.bridgeFetches, ['/status', '/status', '/status', '/handover']);
     assert.ok(h.bridge);
     assert.equal(request.version, require('../package.json').version);
     assert.match(request.uiHash, /^[0-9a-f]{16}$/);
     assert.ok(Number.isSafeInteger(request.runtimeStartedAt) && request.runtimeStartedAt > 1);
     assert.equal(h.warnings.length, 0);
+  } finally { h.dispose(); }
+});
+
+test('a newer window discovers and hands over from a responsive secondary owner port', async () => {
+  let attempts = 0;
+  const ports = [];
+  const requests = [];
+  const token = 'shared-window-token';
+  const h = await activate({
+    setup: folder => {
+      const state = path.join(folder, 'state');
+      fs.mkdirSync(state, { recursive: true });
+      fs.writeFileSync(path.join(state, 'bridge-token'), token);
+      fs.writeFileSync(path.join(state, 'bridge-owner.json'), JSON.stringify({
+        port: 1, epoch: 5, instance: 'secondary-owner', at: 1
+      }));
+    },
+    createBridge: async (options, h) => {
+      ports.push(options.port);
+      if (attempts++ === 0) throw inUse();
+      h.bridge = options;
+      return { close() {}, closeIdleConnections() {} };
+    },
+    bridgeFetch: async (url, init) => {
+      const parsed = new URL(url);
+      const port = Number(parsed.port);
+      const nonce = parsed.searchParams.get('nonce');
+      const supplied = init?.headers?.['X-Immersive-Token'];
+      requests.push({ port, method: init?.method, pathname: parsed.pathname, nonce, supplied });
+      if (port === 0) throw new TypeError('frozen primary owner');
+      if (parsed.pathname === '/status' && nonce) {
+        const valid = port === 1;
+        return statusReply('0.6.9', {
+          port, epoch: valid ? 5 : 99, instance: `owner-${port}`,
+          proof: valid ? realBridge.proofFor(token, nonce, port, 5) : '0'.repeat(64)
+        });
+      }
+      if (parsed.pathname === '/status') {
+        return statusReply('0.6.9', { port: 1, epoch: 5, instance: 'owner-1' });
+      }
+      return new Response(JSON.stringify({ handover: true }));
+    }
+  });
+  try {
+    for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(ports, [0, 1], 'handover targets the owner port instead of the frozen primary');
+    assert.equal(h.bridge.port, 1);
+    assert.equal(requests.filter(request => request.nonce && request.supplied).length, 0,
+      'unauthenticated alternate-port challenges never include the token');
+    assert.equal(requests.filter(request => request.port === 2 && request.supplied).length, 0,
+      'a wrong-proof listener never receives the token');
+    assert.equal(requests.filter(request => request.port === 1 && request.supplied === token && request.pathname === '/status').length, 1);
+    assert.equal(requests.filter(request => request.pathname === '/handover' && request.port === 1).length, 1);
   } finally { h.dispose(); }
 });
 
@@ -1006,7 +1175,7 @@ test('a legacy same-version owner may refuse build handover without a warning or
   });
   try {
     await flush();
-    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.deepEqual(h.bridgeFetches, ['/status', '/status', '/status', '/handover']);
     assert.equal(h.bridge, undefined);
     assert.equal((await h.panelApi.state()).staleBridge, '');
     assert.equal((await h.panelApi.state()).problems, null);
@@ -1029,7 +1198,7 @@ test('a same-version legacy owner yields once to the non-focus-based bridge', as
   });
   try {
     for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.deepEqual(h.bridgeFetches, ['/status', '/handover']);
+    assert.deepEqual(h.bridgeFetches, ['/status', '/status', '/status', '/handover']);
     assert.ok(h.bridge);
     assert.equal(h.warnings.length, 0);
   } finally { h.dispose(); }

@@ -15,10 +15,22 @@ function installBrowserRelay(root, config, pageRuntime) {
   let disposed = false;
   const endpoints = [...new Set([...(config.endpoints || []), config.endpoint].filter(Boolean))].map(value => value.replace(/\/$/, ''));
   let activeEndpoint = config.endpoint || endpoints[0];
+  const configuredTimeout = (key, fallback) => {
+    const value = Number(config[key]);
+    return Number.isFinite(value) && value > 0 ? value : fallback;
+  };
+  const requestTimeoutMs = configuredTimeout('bridgeRequestTimeoutMs', 5000);
+  const streamTimeoutMs = configuredTimeout('bridgeStreamTimeoutMs', 70000);
 
   const errorText = error => error instanceof Error ? error.message : String(error);
   const report = (where, error) => root.console.error(`[Translate Anywhere] Browser relay ${where}:`, errorText(error));
   const delay = ms => new Promise(resolve => root.setTimeout(resolve, ms));
+  const canReplayRequest = (route, payload) =>
+    route === '/status' || route === '/lookup' ||
+    (route === '/vocab' && payload?.action === 'has') ||
+    (route === '/pointer' && payload?.action !== 'down');
+  const isTransportFailure = error => error?.name === 'TimeoutError' || error instanceof TypeError ||
+    /\bECONNREFUSED\b|\bFailed to fetch\b/i.test(String(error?.message));
   const randomId = () => {
     if (root.crypto?.getRandomValues) {
       const bytes = new Uint8Array(16);
@@ -88,6 +100,7 @@ function installBrowserRelay(root, config, pageRuntime) {
     const nonce = hex(root.crypto.getRandomValues(new Uint8Array(16)));
     const response = await root.fetch(`${endpoint}/status?nonce=${nonce}`, { method: 'GET', headers: { Origin: 'vscode-file://vscode-app' }, signal: AbortSignal.timeout(2000) });
     const data = await response.json();
+    if (!Number.isSafeInteger(data.epoch)) throw new Error('Unverified bridge epoch');
     const key = await root.crypto.subtle.importKey('raw', new root.TextEncoder().encode(config.token), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
     const proof = hex(await root.crypto.subtle.sign('HMAC', key, new root.TextEncoder().encode(`${nonce}${new URL(endpoint).port}${data.epoch}`)));
     if (!response.ok || proof !== String(data.proof || '').toLowerCase()) throw new Error('Bridge proof rejected');
@@ -125,38 +138,70 @@ function installBrowserRelay(root, config, pageRuntime) {
         controller: new root.AbortController(), closed: false
       };
       state.requests.set(key, request);
+      let body = {};
+      try { body = JSON.parse(message.body); } catch {}
+      const replayable = canReplayRequest(url.pathname, body);
       let response;
+      let reader;
+      let firstChunk;
+      let responseBytes;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
+          reader = undefined;
+          firstChunk = undefined;
+          responseBytes = undefined;
+          const timeout = url.pathname === '/ai' ? streamTimeoutMs : requestTimeoutMs;
+          const signal = AbortSignal.any([request.controller.signal, AbortSignal.timeout(timeout)]);
           response = await root.fetch(activeEndpoint + url.pathname, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
-            body: message.body, signal: request.controller.signal
+            body: message.body, signal
           });
-          if (response.status !== 503 || attempt) break;
-          await failover();
+          const moved = response.status === 503
+            ? await response.clone().json().catch(() => ({}))
+            : {};
+          if (moved.moved && attempt === 0 && endpoints.length > 1) {
+            await response.body?.cancel();
+            await failover();
+            continue;
+          }
+          if (url.pathname === '/ai' &&
+              (response.headers.get('content-type') || '').includes('ndjson') && response.body) {
+            reader = response.body.getReader();
+            firstChunk = await reader.read();
+          } else {
+            responseBytes = new Uint8Array(await response.arrayBuffer());
+          }
+          break;
         } catch (error) {
-          if (attempt) throw error;
-          await failover();
+          if (!request.controller.signal.aborted && isTransportFailure(error) &&
+              attempt === 0 && endpoints.length > 1) {
+            await failover();
+            if (replayable) continue;
+          }
+          throw error;
         }
       }
       if (url.pathname !== '/ai') {
-        const bytes = new Uint8Array(await response.arrayBuffer());
         await reply(state, request, {
           id: message.id, type: 'complete', status: response.status,
-          contentType: response.headers.get('content-type') || '', body: base64(bytes)
+          contentType: response.headers.get('content-type') || '', body: base64(responseBytes || new Uint8Array())
         });
       } else {
         await reply(state, request, {
           id: message.id, type: 'start', status: response.status,
           contentType: response.headers.get('content-type') || ''
         });
-        if (response.body) {
-          const reader = response.body.getReader();
+        if (reader) {
+          if (firstChunk && !firstChunk.done && firstChunk.value) {
+            await reply(state, request, { id: message.id, type: 'chunk', chunk: base64(firstChunk.value) });
+          }
           while (!request.closed) {
             const { value, done } = await reader.read();
             if (done) break;
             await reply(state, request, { id: message.id, type: 'chunk', chunk: base64(value) });
           }
+        } else if (responseBytes?.length) {
+          await reply(state, request, { id: message.id, type: 'chunk', chunk: base64(responseBytes) });
         }
         await reply(state, request, { id: message.id, type: 'end' });
       }

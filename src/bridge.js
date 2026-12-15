@@ -46,7 +46,7 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
     }
     if (!validToken(req.headers['x-immersive-token'], token)) return reply(401, { error: 'Invalid bridge token' });
     if (!BRIDGE_ROUTES.has(route) || !['GET', 'POST'].includes(req.method)) return reply(404, { error: 'Unknown route' });
-    if (route === '/status') return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled(), epoch, instance, port });
+    if (route === '/status') return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled(), epoch, instance, port: actualPort });
     const moved = route !== '/runtime/status' ? shouldMove() : undefined;
     if ((route === '/ai' || route === '/lookup') && moved?.port) return reply(503, { moved: moved.port, error: 'Bridge ownership moved' });
     if (route === '/runtime/meta') {

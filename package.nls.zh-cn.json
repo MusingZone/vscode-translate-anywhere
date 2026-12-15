@@ -75,5 +75,5 @@
   "command.openSurfaceSettings": "选择翻译范围",
   "command.openSidebar": "打开侧边栏",
   "config.feedback.problemBadge": "Translate Anywhere 记录到新的扩展自身问题时，显示侧边栏/活动栏角标并自动定位到“反馈”。关闭后仍可在“反馈”中被动查看，不会自动发送网络请求。",
-  "config.notifications.releaseNotes": "功能版本更新时显示一次右下角提示。关闭后仍保留侧边栏中更温和的版本说明，并可在侧边栏底部重新开启。"
+  "config.notifications.releaseNotes": "大/功能版本更新时显示一次右下角提示。补丁版本保持静默，下一次功能版本会精简汇总期间最重要的补丁变化；关闭后仍保留侧边栏中的温和说明。"
 }
