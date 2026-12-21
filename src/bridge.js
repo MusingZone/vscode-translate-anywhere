@@ -5,7 +5,7 @@ const { timingSafeEqual } = crypto;
 const { ONLINE_PROVIDERS } = require('./online');
 const { AREAS, ERROR_CODES, sanitizeErrorDetail } = require('./feedback');
 
-const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/online/revoke', '/panel', '/handover', '/runtime/meta', '/runtime', '/runtime/status']);
+const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/online/revoke', '/panel', '/handover', '/runtime/meta', '/runtime', '/runtime/status', '/webview']);
 const ERROR_CODE_SET = new Set(ERROR_CODES);
 const PORT = Number(process.env.TRANSLATE_ANYWHERE_PORT) || 17865;
 const PORTS = Object.freeze([PORT, PORT + 1, PORT + 2]);
@@ -18,6 +18,7 @@ function validToken(supplied, token) {
 }
 function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), getRuntime = () => '',
   onTip = () => {}, onRevokeOnline, onAuthorizeOnline, onOpenPanel, onHandover, onFeedback = () => {}, onRuntimeStatus = () => {},
+  onWebviewProblem = () => {},
   onError = () => {}, shouldMove = () => undefined, port = PORT, epoch = Date.now(), instance = crypto.randomUUID() }) {
   let actualPort = port;
   let lastPointer = { time: 0, source: '' };
@@ -111,6 +112,13 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
       if (route === '/tip') {
         if (!['shown', 'dismissed', 'tried', 'used'].includes(body.action)) return reply(400, { error: 'Unknown tip action' });
         onTip(body.action);
+        return reply(200, { ok: true });
+      }
+      if (route === '/webview') {
+        if (body.problem !== 'service-worker' || typeof body.name !== 'string' || !/^[A-Za-z]{1,40}$/.test(body.name)) {
+          return reply(400, { error: 'Invalid webview problem' });
+        }
+        onWebviewProblem({ problem: body.problem, name: body.name });
         return reply(200, { ok: true });
       }
       if (route === '/feedback') {

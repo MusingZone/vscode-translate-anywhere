@@ -81,10 +81,10 @@ Click the **文A** icon in the Activity Bar. Everything is in one panel:
 <picture><img src="docs/images/en/sidebar.png" alt="Settings sidebar" width="100%"></picture>
 
 - **Integration**: status, **Enable / Repair** and **Disable & Restore**.
-- **Shortcuts & how to use**: record new shortcuts, **Try it on a sample page**, open Markdown as a preview by default. Click the red dot to change its size, color, border and shape, or use your own image.
+- **Shortcuts & how to use**: record new shortcuts, **Try it on a sample page**, open Markdown as a preview by default. Click the red dot to change its size, color, border, shape and hover distance (1–12 px, default 3 px), or use your own image.
 - **Translation** and **AI engine** (or **Online translation**): engine, target language, full-page mode, provider, public/community model and optional MyMemory contact email.
 - **Vocabulary** and **Offline dictionary**: saved entries with CSV export; dictionary status and a local file option.
-- **Update notices**: small fixes install silently; feature releases show one short summary of what changed. Choose **Don't show again** to turn it off.
+- **Update notices**: small fixes stay silent. Feature releases keep the short change summary: **View in sidebar** is the main action, **Share feedback** is secondary and the notice can be hidden permanently. If the sidebar is already open, no toast is shown.
 
 Every option except Secret Storage values (API keys and the optional MyMemory contact email) and online-service permissions is an ordinary VS Code setting that syncs with Settings Sync. All settings and commands are listed on the extension's **Features** tab in VS Code.
 
@@ -190,7 +190,7 @@ Start with the sidebar: the **Integration** status shows whether the integration
 | Translation stopped after a VS Code update | The update replaced the integrated files. The extension reapplies them automatically; reopen affected webviews and load Chat/Settings in a new or reloaded window. If it reports *Installation changed outside this extension*, close windows still running an older version of the extension and click **Enable / Repair**. |
 | Integrated browser translation cannot connect | Reload the affected browser page first. If it still fails, reload the VS Code window, run **Translate Anywhere: Show Status**, and check that integration is enabled. |
 | VS Code reports a corrupt installation | Run **Show Status** first. `overall: "patched"` plus `effectiveChecksumsMatch: true` is the expected applied state. If the status is `changed-outside` or `invalid`, use **Disable & Restore** or reinstall; do not dismiss it as a stale cache. |
-| Markdown preview images, Release Notes or other webviews fail with `Could not register service worker` / `InvalidStateError` | VS Code's own webview cache in this profile is damaged; the extension does not alter those webviews. Quit VS Code completely (all windows, including the Agents window), rename or delete the `Service Worker` folder in the VS Code user-data folder that contains `User`, then start VS Code again. Do not delete settings or extension storage. |
+| Markdown preview images, Release Notes or other webviews fail with `Could not register service worker` / `InvalidStateError` | A known VS Code/Chromium bug ([microsoft/vscode#125993](https://github.com/microsoft/vscode/issues/125993)): the running app stops accepting webview service workers, and Reload Window does not clear it. The extension only notices the failure and explains it (it never changes those webviews' behavior). Quit VS Code completely (all windows, including the Agents window) and start it again; it happens more often when VS Code runs as administrator. Only if it persists after a full restart, rename or delete the `Service Worker` folder in the VS Code user-data folder that contains `User` while VS Code is closed. Do not delete settings or extension storage. The doubled period at the end of the message is VS Code's own text. |
 | Enabling fails on macOS or Linux | That VS Code copy is read-only: on macOS, move it to */Applications*; for Snap or Flatpak, use the `.deb`, `.rpm` or `.tar.gz` build instead. |
 
 Still need help? Open **Feedback** in the sidebar, or run **Translate Anywhere: Send Feedback** from the Command Palette.

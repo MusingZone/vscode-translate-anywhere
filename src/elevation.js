@@ -81,7 +81,8 @@ async function elevatedMaintenance({ appRoot, stateFolder, extensionRoot, codeEx
     const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
     if (!result.ok) throw new Error(result.error);
     if (processError) throw processError;
-    return { changed: result.changed, browserUnsupported: result.browserUnsupported, mainChanged: result.mainChanged };
+    return { changed: result.changed, browserUnsupported: result.browserUnsupported, mainChanged: result.mainChanged,
+      runtimeChanged: result.runtimeChanged, hadPatch: result.hadPatch, rendererChanged: result.rendererChanged };
   } finally {
     if (fs.existsSync(resultFile)) fs.unlinkSync(resultFile);
   }

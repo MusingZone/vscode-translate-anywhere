@@ -9,6 +9,11 @@ const RUNTIME_ABI = 'v1';
 const BEGIN = '/* IMMERSIVE_TRANSLATE_BEGIN */';
 const END = '/* IMMERSIVE_TRANSLATE_END */';
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
+// Static layout changes must invalidate old patch state. Runtime code intentionally stays outside this hash
+// because it is downloaded and hot-swapped without rewriting VS Code; patcher/stub changes cannot be hot-swapped.
+const STATIC_PATCH_IDENTITY = `${STUB_VERSION}:${RUNTIME_ABI}:${digest([
+  fs.readFileSync(__filename, 'utf8'), installRuntimeStub.toString(), installBrowserRelay.toString()
+].join('\n')).slice(0, 16)}`;
 // vscode.env.appRoot reports "c:\..." while other callers pass "C:\..."; state is keyed by this path.
 const normalizeRoot = root => path.resolve(root).replace(/^[a-z]:/, drive => drive.toUpperCase());
 const pathsFor = root => ({
@@ -133,11 +138,18 @@ async function withPatchLock(stateFolder, action, { timeoutMs = 600000, staleMs 
 
 // Patch identity is deliberately independent of runtime contents: downloaded code can hot-swap in place.
 const runtimeModule = runtime => `export const runtime = (\n${runtime}\n); export async function start(config, host) { return runtime(config, undefined, host); }`;
+// Legacy state only has "<stub>:<abi>..." as patchIdentity. The explicit renderer identity lets future
+// webview-only repairs update without a reload while real stub/relay changes still require a fresh renderer.
+const rendererIdentity = () => digest([
+  STUB_VERSION, RUNTIME_ABI, installRuntimeStub.toString(), installBrowserRelay.toString(),
+  BROWSER_SERVICE.source, BROWSER_HOOK, FRESH, ISPURE.source
+].join('\n')).slice(0, 16);
 const patchConfig = ({ endpoint, endpoints = [], token, runtime, version }) => {
   const ladder = [...new Set([...(endpoints || []), endpoint].filter(Boolean))];
   const module = runtimeModule(runtime);
-  return { endpoint, endpoints: ladder, token, uiHash: digest(`${STUB_VERSION}:${RUNTIME_ABI}`).slice(0, 16),
-    embeddedHash: digest(module), runtimeHash: digest(module), patchIdentity: `${STUB_VERSION}:${RUNTIME_ABI}`,
+  return { endpoint, endpoints: ladder, token, uiHash: digest(STATIC_PATCH_IDENTITY).slice(0, 16),
+    embeddedHash: digest(module), runtimeHash: digest(module), patchIdentity: STATIC_PATCH_IDENTITY,
+    rendererPatchIdentity: rendererIdentity(),
     ...(version ? { version } : {}) };
 };
 // True when this installation's patched files were written after `since` (ms), i.e. a renderer started before
@@ -241,8 +253,15 @@ function patchSources(originals, runtime, config) {
     throw new Error('Unsupported webview service-worker layout; installation left unchanged');
   }
   // Our only webview is self-contained; VS Code's worker-free mode avoids an unnecessary failure point.
+  // Other webviews keep their worker. A Chromium registration failure (microsoft/vscode#125993) is only recorded so the
+  // runtime can explain it; VS Code still receives the very same promise.
   const workerFree = `${BEGIN}\nif (searchParams.get('extensionId')?.toLowerCase() === 'musingzone.vscode-translate-anywhere') {\n` +
-    `  searchParams.set('disableServiceWorker', 'true');\n}\n${END}`;
+    `  searchParams.set('disableServiceWorker', 'true');\n` +
+    `} else if (typeof navigator !== 'undefined' && navigator.serviceWorker && !searchParams.has('disableServiceWorker')) {\n` +
+    `  const imtContainer = navigator.serviceWorker;\n  const imtRegister = imtContainer.register;\n` +
+    `  imtContainer.register = function (...args) {\n    const pending = imtRegister.apply(this, args);\n` +
+    `    pending.catch(error => {\n      globalThis.__imtWorkerFailure = String(error?.name || 'Error');\n` +
+    `      try { globalThis.dispatchEvent(new Event('imt-worker-failure')); } catch {}\n    });\n    return pending;\n  };\n}\n${END}`;
   const script = scripts[0][2].replace(workerOption, match => `\n${workerFree}\n${match}`) + '\n' + block + '\n';
   // HTML parsers normalize CRLF before evaluating inline scripts and CSP hashes.
   const oldHash = crypto.createHash('sha256').update(scripts[0][2].replace(/\r\n?/g, '\n')).digest('base64');
@@ -323,15 +342,21 @@ function applyPatch(root, stateFolder, runtime, config) {
     }
   }
   const expectedHash = state?.runtimeHash;
+  const hadPatch = !!state && Object.keys(state.files || {}).length > 0;
+  const legacyRendererIdentity = String(state?.patchIdentity || '').split(':').slice(0, 2).join(':');
+  const rendererCompatible = state?.rendererPatchIdentity
+    ? state.rendererPatchIdentity === config.rendererPatchIdentity
+    : legacyRendererIdentity === `${STUB_VERSION}:${RUNTIME_ABI}`;
+  const rendererChanged = hadPatch && !rendererCompatible;
   const stablePatch = state?.patchIdentity && state.patchIdentity === config.patchIdentity &&
     Object.keys(files).every(key => state.files[key] && digest(current[key]) === state.files[key].patchedHash);
   if (stablePatch) return { changed: false, stateFile, browserUnsupported: !supportsBrowser(originals), mainChanged: false,
-    runtimeChanged: expectedHash !== config.runtimeHash };
+    runtimeChanged: expectedHash !== config.runtimeHash, hadPatch, rendererChanged };
   const patched = patchSources(originals, runtime, config);
   const browserUnsupported = !supportsBrowser(originals);
   const changedKeys = Object.keys(files).filter(key => current[key] !== patched[key]);
   if (changedKeys.length === 0 && Object.keys(files).every(key => state?.files[key])) {
-    return { changed: false, stateFile, browserUnsupported, mainChanged: false };
+    return { changed: false, stateFile, browserUnsupported, mainChanged: false, hadPatch, rendererChanged };
   }
   // Preflight every target before changing any file.
   for (const key of changedKeys) {
@@ -341,7 +366,8 @@ function applyPatch(root, stateFolder, runtime, config) {
     fs.writeFileSync(probe, '', { flag: 'wx' });
     fs.unlinkSync(probe);
   }
-  const next = { root, patchIdentity: config.patchIdentity, runtimeHash: config.runtimeHash, files: {} };
+  const next = { root, patchIdentity: config.patchIdentity, rendererPatchIdentity: config.rendererPatchIdentity,
+    runtimeHash: config.runtimeHash, files: {} };
   for (const [key, file] of Object.entries(files)) {
     const backup = path.join(stateFolder, `${digest(root).slice(0, 16)}-${key}.original`);
     if (!fs.existsSync(backup)) fs.writeFileSync(backup, originals[key], 'utf8');
@@ -369,7 +395,8 @@ function applyPatch(root, stateFolder, runtime, config) {
   }
   return {
     changed: true, stateFile, browserUnsupported,
-    mainChanged: current.browserMain !== undefined && patched.browserMain !== current.browserMain
+    mainChanged: current.browserMain !== undefined && patched.browserMain !== current.browserMain,
+    hadPatch, rendererChanged
   };
 }
 

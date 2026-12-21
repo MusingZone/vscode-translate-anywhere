@@ -3246,7 +3246,7 @@ def main():
     ui = ui[:ui.rindex("if (typeof module")]  # production injects immersiveUI.toString() only
     calls, vocab, langs, tips = [], set(), [], []
     pointer = {"time": 0, "source": ""}
-    status = {"uiLanguage": "zh-cn", "fullPageMode": "translationOnly"}
+    status = {"uiLanguage": "zh-cn", "fullPageMode": "translationOnly", "dot": {"hoverThreshold": 3}}
 
     def handle(route):
         req = route.request
@@ -3423,8 +3423,16 @@ def main():
         results["dot_at_last_char"] = geo
         page.keyboard.press("Escape")
         page.evaluate("getSelection().removeAllRanges()")
-        # 6b. Real mouse drags (forward and backward): no dot while the button is held, and releasing on
-        #     the dot does not pop the panel; moving away and back opens it instantly.
+        # 6b. Real mouse drags (forward and backward): no dot while the button is held. Suppress the
+        #     insertion-time pointerenter to model VS Code/Chromium hosts that do not emit it reliably.
+        #     Moving inside the dot must still open; relying on another pointerenter permanently strands
+        #     a forward selection because the pointer never leaves the dot's visible area.
+        page.evaluate("""(() => {
+          window.__blockDotEnter = event => {
+            if (event.target?.classList?.contains('imt-dot')) event.stopImmediatePropagation();
+          };
+          addEventListener('pointerenter', window.__blockDotEnter, true);
+        })()""")
         for direction in ("forward", "backward"):
             ends = page.evaluate("""(() => {
               const t = document.getElementById('long').firstChild; const r = document.createRange();
@@ -3432,7 +3440,13 @@ def main():
               const f = at(0), l = at(t.length - 1);
               return { first: [f.left + 1, f.top + f.height / 2], last: [l.right + 4, l.bottom - 2] };
             })()""")
-            a, b = (ends["first"], ends["last"]) if direction == "forward" else (ends["last"], ends["first"])
+            if direction == "forward":
+                a, b = ends["first"], ends["last"]
+                # edgePoint() adds (+3, +1) to the last glyph. Release at (+4, +2) so the
+                # pointer is already inside the 7.2px dot when position() unhides it.
+                b = [ends["last"][0], ends["last"][1] + 4]
+            else:
+                a, b = ends["last"], ends["first"]
             page.mouse.move(*a)
             page.mouse.down()
             for i in range(1, 21):
@@ -3444,17 +3458,73 @@ def main():
             page.mouse.up()
             page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
             d = page.evaluate("(() => { const r = document.querySelector('.imt-dot').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+            page.wait_for_timeout(300)
             if direction == "forward":
-                # Released right where the dot appears: jiggling on it must not pop the panel.
-                page.mouse.move(d[0], d[1])
-                page.wait_for_timeout(250)
-                assert page.evaluate("document.querySelector('.imt-panel').hidden"), f"{direction}: panel popped on release"
-            page.mouse.move(d[0] + 60, d[1] + 40)
-            page.mouse.move(d[0], d[1])
+                # The release point is the hover origin. One and two pixels are still jitter;
+                # the configured default of 3 px opens without ever leaving the dot.
+                page.mouse.move(b[0] + 1, b[1])
+                page.wait_for_timeout(80)
+                assert page.evaluate("document.querySelector('.imt-panel').hidden"), "1 px noise opened forward selection"
+                page.mouse.move(b[0] + 2, b[1])
+                page.wait_for_timeout(80)
+                assert page.evaluate("document.querySelector('.imt-panel').hidden"), "2 px noise opened forward selection"
+                page.mouse.move(b[0] + 3, b[1])
+            else:
+                page.mouse.move(*d)
             page.wait_for_function("!document.querySelector('.imt-panel').hidden", timeout=2000)
             page.keyboard.press("Escape")
             page.evaluate("getSelection().removeAllRanges()")
             page.mouse.move(5, 5)
+        page.evaluate("removeEventListener('pointerenter', window.__blockDotEnter, true)")
+        # 6c. A dot under a resting pointer stays quiet. At the 3 px default, 1–2 px remain quiet and
+        #     3 px opens without requiring the pointer to leave and re-enter the pseudo-element hit box.
+        select(page, "long")
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        d = page.evaluate("(() => { const r = document.querySelector('.imt-dot').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        page.mouse.move(d[0], d[1])
+        select(page, "long")
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        page.wait_for_timeout(250)
+        assert page.evaluate("document.querySelector('.imt-panel').hidden"), "panel popped under a resting pointer"
+        page.mouse.move(d[0] + 1, d[1])
+        page.wait_for_timeout(80)
+        assert page.evaluate("document.querySelector('.imt-panel').hidden"), "1 px noise opened resting selection"
+        page.mouse.move(d[0] + 2, d[1])
+        page.wait_for_timeout(80)
+        assert page.evaluate("document.querySelector('.imt-panel').hidden"), "2 px noise opened resting selection"
+        page.mouse.move(d[0] + 3, d[1])
+        page.wait_for_function("!document.querySelector('.imt-panel').hidden", timeout=2000)
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        page.mouse.move(5, 5)
+        select(page, "long")
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        page.locator(".imt-dot").click()
+        page.wait_for_function("!document.querySelector('.imt-panel').hidden")
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        page.mouse.move(5, 5)
+        # Changing the setting updates the running runtime without a reload.
+        status["dot"]["hoverThreshold"] = 6
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        page.wait_for_timeout(200)
+        page.mouse.move(d[0], d[1])
+        select(page, "long")
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        page.mouse.move(d[0] + 3, d[1])
+        page.wait_for_timeout(80)
+        assert page.evaluate("document.querySelector('.imt-panel').hidden"), "custom 6 px threshold ignored 3 px move"
+        page.mouse.move(d[0] + 6, d[1])
+        page.wait_for_function("!document.querySelector('.imt-panel').hidden", timeout=2000)
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        page.mouse.move(5, 5)
+        status["dot"]["hoverThreshold"] = 3
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        page.wait_for_timeout(200)
         results["drag_select"] = "ok"
         # 7. Selection at the bottom of the viewport: panel flips/pins so it stays fully on screen.
         page.evaluate("document.getElementById('long').scrollIntoView({block: 'end'})")

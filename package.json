@@ -2,7 +2,7 @@
   "name": "vscode-translate-anywhere",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "publisher": "MusingZone",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -68,7 +68,8 @@
     "package": "node tools/package.js"
   },
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onView:translateAnywhere.panel"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -494,6 +495,15 @@
           "scope": "application",
           "order": 5.6,
           "markdownDescription": "%config.dot.shape%"
+        },
+        "translateAnywhere.dot.hoverThreshold": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 12,
+          "scope": "application",
+          "order": 5.7,
+          "markdownDescription": "%config.dot.hoverThreshold%"
         },
         "translateAnywhere.fullPage.mode": {
           "type": "string",

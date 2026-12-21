@@ -82,12 +82,15 @@ test('unsupported browser layouts leave other integrations usable and report the
     const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
     const first = applyPatch(root, state, ui.toString(), config);
     assert.equal(first.browserUnsupported, true);
+    assert.equal(first.hadPatch, false);
+    assert.equal(first.rendererChanged, false);
     assert.equal(fs.readFileSync(files.browserMain, 'utf8'), originals.browserMain);
     assert.equal(fs.statSync(files.browserMain).mtimeMs, mainTime.getTime());
     assert.equal(fs.readFileSync(files.browserPreload, 'utf8'), originals.browserPreload);
     assert.match(fs.readFileSync(files.bundle, 'utf8'), /IMMERSIVE_TRANSLATE_BEGIN/);
     const second = applyPatch(root, state, ui.toString(), config);
     assert.equal(second.changed, false);
+    assert.equal(second.hadPatch, true);
     assert.equal(second.browserUnsupported, true);
     assert.equal(restorePatch(root, state), true);
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
@@ -508,7 +511,7 @@ test('patches keep CSP checks and verify exact inline hash', () => {
   assert.throws(() => patchSources({ ...fixture(), html: '<html></html>' }, ui.toString(), {}), /CSP/);
 });
 
-test('only the self-contained Translate Anywhere webview starts in worker-free mode', () => {
+test('only the self-contained Translate Anywhere webview starts in worker-free mode', async () => {
   const originals = fixture();
   const config = { endpoint: 'http://127.0.0.1:17865', token: 'test' };
   const patched = patchSources(originals, ui.toString(), config);
@@ -527,6 +530,26 @@ test('only the self-contained Translate Anywhere webview starts in worker-free m
   assert.equal(disabledFor(''), false);
   assert.equal(disabledFor('extensionId=other.extension&disableServiceWorker=true'), true);
 
+  // Other webviews keep VS Code's exact registration promise; a rejection is only recorded for the explanation.
+  const registerFor = async (query, outcome) => {
+    delete globalThis.__imtWorkerFailure;
+    const container = { register: () => outcome };
+    new Function('location', 'hostMessaging', 'navigator', `${prelude}; return disableServiceWorker;`)(
+      { toString: () => `https://example.test/?${query}` }, { handlers: new Map() }, { serviceWorker: container });
+    const returned = container.register('service-worker.js');
+    assert.equal(returned, outcome);
+    await returned.catch(() => {});
+    await new Promise(resolve => setImmediate(resolve));
+    return globalThis.__imtWorkerFailure;
+  };
+  const invalidState = Object.assign(new Error('The document is in an invalid state.'), { name: 'InvalidStateError' });
+  try {
+    assert.equal(await registerFor('extensionId=vscode.markdown-language-features', Promise.reject(invalidState)), 'InvalidStateError');
+    assert.equal(await registerFor('extensionId=vscode.markdown-language-features', Promise.resolve({})), undefined);
+    assert.equal(await registerFor('extensionId=MusingZone.vscode-translate-anywhere', Promise.reject(invalidState)), undefined);
+  } finally {
+    delete globalThis.__imtWorkerFailure;
+  }
   const source = originals.webview.replace('const disableServiceWorker =', 'const unknownWorkerOption =');
   assert.throws(() => patchSources({ ...originals, webview: source }, ui.toString(), config), /service-worker layout/);
 });
@@ -561,14 +584,54 @@ test('sidebar remains self-contained when service workers are disabled', () => {
   Module._load = (request, ...rest) => request === 'vscode' ? {} : load(request, ...rest);
   try {
     const { SettingsPanel, STRINGS } = require('../src/panel');
-    const panel = new SettingsPanel({}, {});
-    panel.refresh = () => {};
-    const view = { webview: { onDidReceiveMessage() {} }, onDidChangeVisibility() {}, onDidDispose() {} };
+    const panel = new SettingsPanel({}, { initialState: () => ({ uiLanguage: 'zh' }) });
+    const assignments = [];
+    const webview = { onDidReceiveMessage() {} };
+    Object.defineProperty(webview, 'html', { set: value => assignments.push(value) });
+    const view = { webview, onDidChangeVisibility() {}, onDidDispose() {} };
     panel.resolveWebviewView(view);
     assert.deepEqual(view.webview.options.localResourceRoots, []);
+    assert.equal(assignments.length, 1, 'the first document already uses the configured interface language');
+    assert.match(assignments[0], /正在载入 Translate Anywhere/);
+    assert.doesNotMatch(assignments[0], /Loading Translate Anywhere/);
     const html = panel.html(STRINGS.en);
     assert.match(html, /default-src 'none'; img-src data:;/);
     assert.doesNotMatch(html, /<(?:script|link|img|iframe|video|audio|source)\b[^>]*\b(?:src|href)\s*=/i);
+  } finally { Module._load = load; }
+});
+
+test('sidebar serializes overlapping state refreshes', async () => {
+  const Module = require('node:module');
+  const load = Module._load;
+  Module._load = (request, ...rest) => request === 'vscode' ? {} : load(request, ...rest);
+  try {
+    const { SettingsPanel } = require('../src/panel');
+    const releases = [];
+    const posted = [];
+    const panel = new SettingsPanel({}, {
+      initialState: () => ({ uiLanguage: 'en' }),
+      state: () => new Promise(resolve => releases.push(version =>
+        resolve({ uiLanguage: 'en', version, problems: null, problemBadgeEnabled: false })))
+    });
+    let receive;
+    const webview = {
+      onDidReceiveMessage: callback => { receive = callback; },
+      postMessage: message => posted.push(message)
+    };
+    const view = { webview, visible: true, onDidChangeVisibility() {}, onDidDispose() {} };
+    panel.resolveWebviewView(view);
+    await receive({ type: 'ready' });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(releases.length, 1);
+    panel.refresh(0);
+    panel.refresh(0);
+    releases[0]('stale');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(releases.length, 2, 'only one follow-up refresh is queued');
+    assert.equal(posted.some(message => message.state?.version === 'stale'), false);
+    releases[1]('fresh');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(posted.at(-1).state.version, 'fresh');
   } finally { Module._load = load; }
 });
 
@@ -608,6 +671,7 @@ test('new renderers verify a filtered checksum set while product.json stays pris
     const runtimeOnly = applyPatch(root, state, newer, patchConfig({ endpoint: config.endpoint, token: 'test', runtime: newer }));
     assert.equal(runtimeOnly.changed, false);
     assert.equal(runtimeOnly.runtimeChanged, true);
+    assert.equal(runtimeOnly.hadPatch, true);
     const again = fs.readFileSync(files.bundle, 'utf8');
     assert.equal((again.match(/__imtFreshChecksums\?\.\(\)/g) || []).length, 1);
     assert.equal(restorePatch(root, state), true);
@@ -1448,7 +1512,7 @@ test('the elevated maintenance step patches and restores (unprivileged run of th
       fs.unlinkSync(resultFile);
       return result;
     };
-    assert.deepEqual(run('apply'), { ok: true, changed: true, mainChanged: false });
+    assert.deepEqual(run('apply'), { ok: true, changed: true, mainChanged: false, hadPatch: false, rendererChanged: false });
     assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN'));
     assert.ok(fs.readFileSync(files.bundle, 'utf8').includes('"token":"tok"'));
     assert.deepEqual(run('restore'), { ok: true, changed: true, mainChanged: false });
@@ -1888,6 +1952,25 @@ test('bridge /tip route forwards known actions only', async () => {
     await new Promise(resolve => server.close(resolve));
   }
 });
+test('bridge /webview route forwards only well-formed service-worker failures', async () => {
+  const problems = [];
+  const server = await createBridge({
+    port: 0, token: 'secret', isEnabled: () => true,
+    dictionary: { lookup: () => null }, translate: async () => ({ translation: '' }),
+    onWebviewProblem: problem => problems.push(problem), onError: () => {}
+  });
+  try {
+    const post = body => fetch(`http://127.0.0.1:${server.address().port}/webview`, {
+      method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret', 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    assert.equal((await post({ problem: 'service-worker', name: 'InvalidStateError' })).status, 200);
+    assert.equal((await post({ problem: 'other', name: 'InvalidStateError' })).status, 400);
+    assert.equal((await post({ problem: 'service-worker', name: 'Invalid state: <b>' })).status, 400);
+    assert.deepEqual(problems, [{ problem: 'service-worker', name: 'InvalidStateError' }]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 test('markup prompt keeps tags and differs from the plain paragraph prompt', () => {
   const { buildPrompt } = require('../src/providers');
   const markup = buildPrompt('markup', 'Simplified Chinese');
@@ -2060,6 +2143,7 @@ test('stable stub patch identity ignores runtime-only changes and signs the down
   const second = patchConfig({ endpoint: 'http://127.0.0.1:17865', token: 't', runtime: 'function b(){}' });
   assert.equal(first.uiHash, second.uiHash);
   assert.equal(first.patchIdentity, second.patchIdentity);
+  assert.match(first.patchIdentity, /^[^:]+:[^:]+:[0-9a-f]{16}$/, 'static patch sources participate in the upgrade identity');
   assert.notEqual(first.runtimeHash, second.runtimeHash);
   assert.match(runtimeModule('function c(){}'), /export const runtime[\s\S]*export async function start/);
 });

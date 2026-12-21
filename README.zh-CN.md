@@ -81,10 +81,10 @@
 <picture><img src="docs/images/zh-CN/sidebar.png" alt="设置侧边栏" width="100%"></picture>
 
 - **界面集成**：状态、**启用 / 修复**、**禁用并恢复**。
-- **快捷键与用法**：录制新快捷键、**在示例页面上试一试**、设置 Markdown 默认以预览打开。点击小红点可调整大小、颜色、边框和形状，也可以换成自己的图片。
+- **快捷键与用法**：录制新快捷键、**在示例页面上试一试**、设置 Markdown 默认以预览打开。点击小红点可调整大小、颜色、边框、形状和悬停触发距离（1–12 px，默认 3 px），也可以换成自己的图片。
 - **翻译** 与 **AI 引擎**（或 **在线翻译**）：引擎、目标语言、全文翻译显示方式、服务商、公开社区模型、API Key 和可选 MyMemory 联系邮箱。
 - **生词本** 与 **离线词典**：收藏的条目及 CSV 导出；词典状态与本地文件选项。
-- **更新提示**：小修复静默更新；功能版本发布时汇总一次主要变化，可选 **以后不再显示** 关闭。
+- **更新提示**：小修复静默更新；功能版本保留简短更新摘要。侧边栏关闭时，“在侧边栏查看”为主要操作，“反馈一下”只作次要选项，也可选择以后不再显示；侧边栏已打开时不重复弹提示。
 
 除 Secret Storage 中的值（API Key、可选 MyMemory 联系邮箱）和在线服务授权外，所有选项都是普通的 VS Code 设置项，可随设置同步。全部设置项和命令可在 VS Code 扩展页的 **功能**（Features）标签中查看。
 
@@ -190,7 +190,7 @@ VS Code 没有给扩展提供在 Chat、Release Notes、设置页或内置 Markd
 | VS Code 更新后翻译失效 | 更新替换了集成过的文件。扩展会自动重新应用：重开受影响的 Webview，Chat 和设置页在新窗口或重载后的窗口中生效。如果提示「Installation changed outside this extension」，关闭仍在运行旧版扩展的窗口，再点击 **启用 / 修复**。 |
 | 内嵌浏览器翻译无法连接 | 先重载受影响的浏览器页面；若仍失败，再重载 VS Code 窗口，运行 **Translate Anywhere: Show Status** 并确认集成已启用。 |
 | VS Code 提示「安装已损坏」 | 先运行 **Show Status**。`overall: "patched"` 配合 `effectiveChecksumsMatch: true` 是预期状态。若是 `changed-outside` 或 `invalid`，请运行 **禁用并恢复** 或重装 VS Code，不要当作陈旧缓存忽略。 |
-| Markdown 预览图片、Release Notes 或其他 Webview 报 `Could not register service worker` / `InvalidStateError` | 这是当前配置下 VS Code 自身的 Webview 缓存损坏，扩展不会改动这些 Webview。请完全退出 VS Code（所有窗口，包括 Agents 窗口），把包含 `User` 的 VS Code 用户数据目录下的 `Service Worker` 文件夹改名或删除，再重新启动。不要删除设置或扩展存储。 |
+| Markdown 预览图片、Release Notes 或其他 Webview 报 `Could not register service worker` / `InvalidStateError` | 这是 VS Code/Chromium 的已知问题（[microsoft/vscode#125993](https://github.com/microsoft/vscode/issues/125993)）：运行中的 VS Code 不再接受 Webview 的 Service Worker，“重新加载窗口”无法消除。扩展只会检测到失败并给出说明，不改变这些 Webview 的行为。请完全退出 VS Code（所有窗口，包括 Agents 窗口）后重新启动；以管理员身份运行 VS Code 时更容易出现。只有完全重启后仍然出现时，才在 VS Code 关闭的状态下，把包含 `User` 的 VS Code 用户数据目录下的 `Service Worker` 文件夹改名或删除。不要删除设置或扩展存储。报错末尾的两个句号是 VS Code 自身文案造成的。 |
 | macOS 或 Linux 上无法启用 | 该 VS Code 副本是只读的：macOS 请移到「应用程序」文件夹；Snap 或 Flatpak 请改用 `.deb`、`.rpm` 或 `.tar.gz` 版本。 |
 
 仍需要帮助？请展开侧边栏的 **反馈**，或从命令面板运行 **Translate Anywhere: 发送反馈**。

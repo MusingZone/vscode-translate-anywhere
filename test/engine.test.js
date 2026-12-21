@@ -9,12 +9,15 @@ const { createRequire } = require('node:module');
 const online = require('../src/online');
 const realBridge = require('../src/bridge');
 const feedback = require('../src/feedback');
+const { releaseNoticeFor } = require('../src/release-notices');
 
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 // Activates the real extension in a VM with mocked VS Code, bridge and network services.
 async function activate(options = {}) {
   const root = path.join(__dirname, '..');
+  const version = options.version || require('../package.json').version;
+  const notice = releaseNoticeFor(version);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-engine-'));
   options.setup?.(folder);
   const explicitValues = new Set(Object.keys(options.values || { 'translation.engine': 'online', 'online.provider': 'google', 'online.sourceLanguage': 'auto' }));
@@ -22,7 +25,7 @@ async function activate(options = {}) {
     values: new Map(Object.entries(options.values || { 'translation.engine': 'online', 'online.provider': 'google', 'online.sourceLanguage': 'auto' })),
     stored: new Map(options.firstInstall ? [] : [
       ['welcomeShown', true],
-      ['releaseNotice.1.1.0', options.releaseNoticeShown !== false]
+      ...(notice ? [[`releaseNotice.${notice.version}`, options.releaseNoticeShown !== false]] : [])
     ]),
     secrets: new Map(),
     commands: new Map(), configListeners: [], focusListeners: [], textEditorListeners: [], contexts: new Map(),
@@ -70,7 +73,10 @@ async function activate(options = {}) {
       state: { focused: options.focused !== false },
       tabGroups: options.tabGroups,
       createOutputChannel: () => ({ ...disposable(), appendLine() {}, show() {} }),
-      registerWebviewViewProvider: disposable, registerTreeDataProvider: disposable,
+      registerWebviewViewProvider: (id, provider, options) => {
+        h.webviewRegistration = { id, provider, options };
+        return disposable();
+      }, registerTreeDataProvider: disposable,
       onDidChangeActiveTextEditor: callback => { h.textEditorListeners.push(callback); return disposable(); },
       onDidChangeWindowState: callback => { h.focusListeners.push(callback); return disposable(); },
       showWarningMessage: async (message, _options, ...items) => {
@@ -146,7 +152,10 @@ async function activate(options = {}) {
     vscode,
     './panel': { SettingsPanel: class {
       static viewType = 'translateAnywhere.panel';
-      constructor(_context, api) { h.panelApi = api; }
+      constructor(_context, api) {
+        h.panelApi = api;
+        this.view = options.sidebarVisible ? { visible: true } : undefined;
+      }
       refresh() {}
       focus(target) { h.panelFocus = target; }
       prefillFeedback(prefill) { h.panelPrefill = prefill; }
@@ -155,6 +164,7 @@ async function activate(options = {}) {
       PORT: 0, compareVersions: realBridge.compareVersions,
       createBridge: bridgeOptions => createBridge(bridgeOptions, h)
     },
+    ...(options.patcher ? { './patcher': { ...realRequire('./patcher'), ...options.patcher } } : {}),
     './dictionary': { Dictionary: { load: async (file, language, loadOptions) => {
       h.dictionaryLoads++;
       if (options.dictionaryLoad) return options.dictionaryLoad({ file, language, loadOptions, h });
@@ -169,7 +179,7 @@ async function activate(options = {}) {
     require: id => Object.hasOwn(mocks, id) ? mocks[id] : realRequire(id),
     module: { exports: {} }, __dirname: path.dirname(extensionFile), process,
     // Short waits (bridge handover) run promptly; long background timers never fire.
-    setTimeout: (callback, delay) => { if (delay <= 100) setImmediate(callback); return 1; },
+    setTimeout: (callback, delay) => { if (delay === 0) callback(); else if (delay <= 100) setImmediate(callback); return 1; },
     setInterval: () => 1, clearTimeout() {}, clearInterval() {},
     fetch: async (url, init) => {
       if (new URL(url).hostname === 'api.github.com') {
@@ -204,6 +214,14 @@ async function activate(options = {}) {
   catch (error) { h.dispose(); throw error; }
   return h;
 }
+
+test('sidebar registration keeps its webview context while hidden', async () => {
+  const h = await activate();
+  try {
+    assert.equal(h.webviewRegistration.id, 'translateAnywhere.panel');
+    assert.equal(h.webviewRegistration.options.webviewOptions.retainContextWhenHidden, true);
+  } finally { h.dispose(); }
+});
 
 test('extension routes the selected engine, gates each service, revokes and never silently falls back', async () => {
   const h = await activate();
@@ -449,7 +467,7 @@ test('activation does not wait for integration prompts, so the sidebar can load'
   const h = await Promise.race([pending, new Promise((_, reject) => setTimeout(() => reject(new Error('activate() blocked')), 3000))]);
   try {
     for (let i = 0; i < 100 && !h.infos.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.match(h.infos[0], /Reload to finish/);
+    assert.match(h.infos[0], /needs a fresh renderer/);
     assert.ok(fs.readFileSync(pathsFor(appRoot).bundle, 'utf8').includes('IMMERSIVE_TRANSLATE_BEGIN'));
   } finally { h.dispose(); }
 });
@@ -492,7 +510,7 @@ test('explicit enable never reloads an active Chat, and disable is immediately l
     await h.commands.get('translateAnywhere.enable')();
     assert.equal(h.values.get('integration.enabled'), true);
     assert.deepEqual(h.executedCommands, ['translateAnywhere.panel.focus'], 'first enable reveals the sidebar without reloading Chat/Agent');
-    assert.match(h.infos[0], /Reload to finish/);
+    assert.match(h.infos[0], /needs a fresh renderer/);
 
     await h.commands.get('translateAnywhere.disable')();
     assert.equal(h.values.get('integration.enabled'), false);
@@ -535,9 +553,9 @@ test('activation makes reload the recommended first action and explains the Chat
     h.allow = true;
     await h.commands.get('translateAnywhere.enable')();
     assert.deepEqual(h.executedCommands, ['workbench.action.reloadWindow']);
-    assert.match(h.infos[0], /running Chat\/Agent turn may be interrupted/);
+    assert.match(h.infos[0], /new window while Chat is busy/);
     assert.deepEqual(h.infoChoices[0].map(item => item.title), [
-      'Reload now (recommended)',
+      'Reload now',
       'Use a new window',
       'Not now'
     ]);
@@ -547,7 +565,38 @@ test('activation makes reload the recommended first action and explains the Chat
   } finally { h.dispose(); }
 });
 
-test('upgrades get one short 1.1 note; first installs only get the welcome', async () => {
+test('an update over an existing compatible patch stays active without a reload prompt', async () => {
+  const h = await activate({
+    values: { 'integration.enabled': true, 'integration.autoRepair': true },
+    patcher: {
+      applyPatch: () => ({ changed: true, hadPatch: true, mainChanged: false, browserUnsupported: false }),
+      patchedAfter: () => false
+    }
+  });
+  try {
+    await flush();
+    assert.equal(h.infos.length, 0, 'runtime-compatible updates do not interrupt the user');
+    assert.deepEqual(h.executedCommands, []);
+    assert.match((await h.panelApi.state()).integration.status, /Updated and active/);
+  } finally { h.dispose(); }
+});
+
+test('dot hover threshold is exposed, clamped and reset with the other dot settings', async () => {
+  const h = await activate();
+  try {
+    assert.equal((await h.panelApi.state()).dot.hoverThreshold, 3);
+    await h.panelApi.update('dot.hoverThreshold', '12');
+    assert.equal((await h.panelApi.state()).dot.hoverThreshold, 12);
+    await h.panelApi.update('dot.hoverThreshold', '99');
+    assert.equal((await h.panelApi.state()).dot.hoverThreshold, 12);
+    await h.panelApi.update('dot.hoverThreshold', '0');
+    assert.equal((await h.panelApi.state()).dot.hoverThreshold, 1);
+    await h.panelApi.resetDot();
+    assert.equal((await h.panelApi.state()).dot.hoverThreshold, 3);
+  } finally { h.dispose(); }
+});
+
+test('upgrades summarize changes without making feedback the primary action; a visible sidebar avoids a duplicate toast', async () => {
   const upgraded = await activate({
     version: '1.1.0',
     values: { 'integration.enabled': true, 'integration.autoRepair': false },
@@ -557,8 +606,12 @@ test('upgrades get one short 1.1 note; first installs only get the welcome', asy
     await flush();
     const index = upgraded.infos.findIndex(message => message.includes('1.1'));
     assert.notEqual(index, -1);
-    assert.ok(upgraded.infos[index].length <= 180, 'the note stays a single short sentence');
-    assert.deepEqual([...upgraded.infoChoices[index]], ['Share feedback', "Don't show again"]);
+    assert.equal(upgraded.infos[index], releaseNoticeFor('1.1.0').toast.en);
+    assert.deepEqual(upgraded.infoChoices[index].map(item => item.title), [
+      'View in sidebar', 'Share feedback', "Don't show again"
+    ]);
+    assert.equal(upgraded.infoChoices[index][1].isCloseAffordance, undefined, 'feedback is secondary, not a close action');
+    assert.equal(upgraded.infoChoices[index][2].isCloseAffordance, true);
     assert.equal(upgraded.stored.get('releaseNotice.1.1.0'), true);
     assert.equal((await upgraded.panelApi.state()).releaseLine, true);
     await upgraded.panelApi.dismissReleaseLine();
@@ -574,6 +627,19 @@ test('upgrades get one short 1.1 note; first installs only get the welcome', asy
     assert.equal((await fresh.panelApi.state()).releaseLine, false, 'new users do not get the sidebar line either');
     assert.equal(fresh.stored.get('releaseLine.1.1.0'), true);
   } finally { fresh.dispose(); }
+
+  const visibleSidebar = await activate({
+    version: '1.2.0',
+    values: { 'integration.enabled': true, 'integration.autoRepair': false },
+    releaseNoticeShown: false,
+    sidebarVisible: true
+  });
+  try {
+    await flush();
+    assert.equal(visibleSidebar.infos.length, 0, 'the inline sidebar summary is enough');
+    assert.equal(visibleSidebar.stored.get('releaseNotice.1.2.0'), true);
+    assert.equal((await visibleSidebar.panelApi.state()).releaseLine, true);
+  } finally { visibleSidebar.dispose(); }
 });
 
 test('patch releases stay quiet and leave milestone notes available for the next feature version', async () => {
@@ -611,7 +677,7 @@ test('release notifications can be disabled without losing the quiet sidebar not
     version: '1.1.0',
     values: { 'integration.enabled': true, 'integration.autoRepair': false },
     releaseNoticeShown: false,
-    info: items => items.find(item => item === "Don't show again")
+    info: items => items.at(-1)
   });
   try {
     await flush();
@@ -766,6 +832,22 @@ test('unexpected errors are kept in memory for a one-click sidebar report; cance
     assert.match(h.panelPrefill.text, /Error: extension-error - TypeError: third distinct extension failure/);
     h.panelApi.dismissProblems();
     assert.equal((await h.panelApi.state()).problems, null);
+  } finally { h.dispose(); }
+});
+
+test('webview service-worker failure uses one short non-actionable reminder', async () => {
+  const h = await activate();
+  try {
+    for (let i = 0; i < 50 && !h.bridge; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    h.bridge.onWebviewProblem({ name: 'InvalidStateError' });
+    await flush();
+    assert.equal(h.warnings.length, 1);
+    assert.equal(h.warnings[0], 'Webview unavailable. Fully quit all VS Code windows, then reopen.');
+    assert.ok(h.warnings[0].length <= 80);
+    assert.deepEqual(h.executedCommands, []);
+    h.bridge.onWebviewProblem({ name: 'InvalidStateError' });
+    await flush();
+    assert.equal(h.warnings.length, 1, 'the same process state is not explained repeatedly');
   } finally { h.dispose(); }
 });
 
@@ -1035,7 +1117,7 @@ test('background patching waits for focus before showing the activation prompt',
     h.focus(true);
     await flush();
     assert.equal(h.infos.length, 1, 'the deferred prompt is shown once the window becomes foreground');
-    assert.match(h.infos[0], /Reload to finish/);
+    assert.match(h.infos[0], /needs a fresh renderer/);
     h.focus(false);
     h.focus(true);
     await flush();

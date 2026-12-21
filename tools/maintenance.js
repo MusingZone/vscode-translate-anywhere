@@ -21,6 +21,9 @@ try {
   let changed;
   let browserUnsupported;
   let mainChanged;
+  let runtimeChanged;
+  let hadPatch;
+  let rendererChanged;
   if (mode === 'apply') {
     const token = fs.readFileSync(path.join(stateFolder, 'bridge-token'), 'utf8');
     const ui = require(path.join(extensionRoot, 'src', 'ui.js'));
@@ -31,13 +34,16 @@ try {
       }));
     changed = result.changed;
     mainChanged = result.mainChanged;
+    runtimeChanged = result.runtimeChanged;
+    hadPatch = result.hadPatch;
+    rendererChanged = result.rendererChanged;
     if (result.browserUnsupported) browserUnsupported = true;
   } else {
     const restored = patcher.restorePatch(appRoot, stateFolder, true);
     changed = restored.changed;
     mainChanged = restored.mainChanged;
   }
-  fs.writeFileSync(resultFile, JSON.stringify({ ok: true, changed, browserUnsupported, mainChanged }), 'utf8');
+  fs.writeFileSync(resultFile, JSON.stringify({ ok: true, changed, browserUnsupported, mainChanged, runtimeChanged, hadPatch, rendererChanged }), 'utf8');
 } catch (error) {
   fs.writeFileSync(resultFile, JSON.stringify({ ok: false, error: error.message }), 'utf8');
   process.exitCode = 1;

@@ -12,6 +12,7 @@ const STRINGS = {
     worksIn: 'Works in Chat, Markdown preview, Release Notes, Settings and extension pages.', tryIt: 'Try it on a sample page',
     dotEdit: 'Customize', dotEditTitle: 'Change the size, color or image of the dot', dotHeading: 'Selection dot', dotSample: 'Select some text',
     dotSize: 'Size', dotColor: 'Color', dotBorder: 'Border', dotOpacity: 'Opacity', dotShape: 'Shape', dotCircle: 'Circle', dotRounded: 'Rounded square',
+    dotHoverThreshold: 'Hover distance',
     dotImage: 'Image', dotUseImage: 'Choose image…', dotChangeImage: 'Change…', dotRemoveImage: 'Remove',
     dotImageHint: 'PNG, JPG, GIF, WebP or SVG. A square icon with a transparent background looks best; it is scaled to the size above (16–24 px works well).',
     dotImageBad: 'This image could not be read. Try a PNG or SVG file.', dotReset: 'Reset to default', done: 'Done',
@@ -52,8 +53,7 @@ const STRINGS = {
     dictShared: 'Served by another VS Code window', bundled: 'bundled', downloaded: 'downloaded', custom: 'custom file',
     download: 'Download', choose: 'Choose file…', useDefault: 'Use default',
     surfaces: 'Where to translate…', allSettings: 'All settings', log: 'Show log', feedback: 'Send feedback',
-    releaseLineFeedback: 'Share feedback',
-    releaseNotifications: 'Show feature-release notifications', releaseNotificationsHint: 'Patch updates stay quiet. Major/minor releases summarize the most important intervening changes.',
+    releaseNotifications: 'Show brief feature-release notices', releaseNotificationsHint: 'Patch updates stay quiet. Feature releases show a short change summary only while this sidebar is closed; feedback is a secondary action and the summary stays here.',
     loadingPanel: 'Loading Translate Anywhere…', loadingPanelHint: 'Preparing settings and dictionary status.',
     fbTitle: 'Feedback', fbBug: 'Something broke', fbIdea: 'Idea', fbPraise: 'Works well', fbOther: 'Other',
     fbPlaceholder: 'Optional — a few words, or just use the choices above.',
@@ -84,6 +84,7 @@ const STRINGS = {
     worksIn: '适用于 Chat、Markdown 预览、Release Notes、设置页和扩展详情页。', tryIt: '在示例页面上试一试',
     dotEdit: '自定义', dotEditTitle: '修改小圆点的大小、颜色或换成图片', dotHeading: '划词小圆点', dotSample: '选中一段文字',
     dotSize: '大小', dotColor: '颜色', dotBorder: '边框', dotOpacity: '不透明度', dotShape: '形状', dotCircle: '圆形', dotRounded: '圆角方形',
+    dotHoverThreshold: '悬停触发距离',
     dotImage: '图片', dotUseImage: '选择图片…', dotChangeImage: '更换…', dotRemoveImage: '移除',
     dotImageHint: '支持 PNG、JPG、GIF、WebP、SVG。方形、透明背景的图标效果最好；图片会缩放到上面设置的大小（16–24 像素较合适）。',
     dotImageBad: '无法读取这张图片，请换一个 PNG 或 SVG 文件。', dotReset: '恢复默认', done: '完成',
@@ -125,8 +126,7 @@ const STRINGS = {
     dictShared: '由另一个 VS Code 窗口提供', bundled: '内置', downloaded: '已下载', custom: '自定义文件',
     download: '下载', choose: '选择文件…', useDefault: '恢复默认',
     surfaces: '翻译范围…', allSettings: '全部设置', log: '查看日志', feedback: '反馈意见',
-    releaseLineFeedback: '\u53cd\u9988\u4e00\u4e0b',
-    releaseNotifications: '\u663e\u793a\u529f\u80fd\u7248\u672c\u63d0\u793a', releaseNotificationsHint: '\u8865\u4e01\u7248\u672c\u9759\u9ed8\u66f4\u65b0\uff1b\u5927/\u529f\u80fd\u7248\u672c\u4f1a\u7cbe\u7b80\u6c47\u603b\u671f\u95f4\u6700\u91cd\u8981\u7684\u53d8\u66f4\u3002',
+    releaseNotifications: '\u663e\u793a\u7b80\u77ed\u7684\u529f\u80fd\u7248\u672c\u63d0\u793a', releaseNotificationsHint: '\u8865\u4e01\u9759\u9ed8\u66f4\u65b0\uff1b\u4fa7\u8fb9\u680f\u672a\u6253\u5f00\u65f6\u663e\u793a\u7b80\u77ed\u66f4\u65b0\u6458\u8981\uff0c\u53cd\u9988\u4e3a\u6b21\u8981\u64cd\u4f5c\uff0c\u5b8c\u6574\u6458\u8981\u7559\u5728\u8fd9\u91cc\u3002',
     loadingPanel: '\u6b63\u5728\u8f7d\u5165 Translate Anywhere\u2026', loadingPanelHint: '\u6b63\u5728\u51c6\u5907\u8bbe\u7f6e\u548c\u8bcd\u5178\u72b6\u6001\u3002',
     fbTitle: '反馈', fbBug: '出了问题', fbIdea: '建议', fbPraise: '好用', fbOther: '其他',
     fbPlaceholder: '选填；写几句话，或只做上面的选择也可以。',
@@ -157,6 +157,7 @@ const STRINGS = {
     worksIn: 'Funktioniert in Chat, Markdown-Vorschau, Release Notes, Einstellungen und auf Erweiterungsseiten.', tryIt: 'Auf einer Beispielseite ausprobieren',
     dotEdit: 'Anpassen', dotEditTitle: 'Größe, Farbe oder Bild des Punkts ändern', dotHeading: 'Auswahlpunkt', dotSample: 'Etwas Text markieren',
     dotSize: 'Größe', dotColor: 'Farbe', dotBorder: 'Rand', dotOpacity: 'Deckkraft', dotShape: 'Form', dotCircle: 'Kreis', dotRounded: 'Abgerundetes Quadrat',
+    dotHoverThreshold: 'Hover-Abstand',
     dotImage: 'Bild', dotUseImage: 'Bild wählen…', dotChangeImage: 'Ändern…', dotRemoveImage: 'Entfernen',
     dotImageHint: 'PNG, JPG, GIF, WebP oder SVG. Ein quadratisches Symbol mit transparentem Hintergrund wirkt am besten; es wird auf die Größe oben skaliert (16–24 px passen gut).',
     dotImageBad: 'Dieses Bild konnte nicht gelesen werden. Bitte eine PNG- oder SVG-Datei versuchen.', dotReset: 'Standard wiederherstellen', done: 'Fertig',
@@ -200,8 +201,7 @@ const STRINGS = {
     dictShared: 'Wird von einem anderen VS Code-Fenster bereitgestellt', bundled: 'mitgeliefert', downloaded: 'heruntergeladen', custom: 'eigene Datei',
     download: 'Herunterladen', choose: 'Datei auswählen…', useDefault: 'Standard verwenden',
     surfaces: 'Wo übersetzt wird…', allSettings: 'Alle Einstellungen', log: 'Protokoll anzeigen', feedback: 'Feedback senden',
-    releaseLineFeedback: 'Feedback geben',
-    releaseNotifications: 'Funktionsrelease-Benachrichtigungen anzeigen', releaseNotificationsHint: 'Patch-Updates bleiben still. Haupt-/Funktionsreleases fassen die wichtigsten Zwischen\u00e4nderungen zusammen.',
+    releaseNotifications: 'Kurze Funktionsrelease-Hinweise anzeigen', releaseNotificationsHint: 'Patch-Updates bleiben still. Funktionsreleases zeigen bei geschlossener Seitenleiste eine kurze \u00c4nderungszusammenfassung; Feedback bleibt eine sekund\u00e4re Aktion, die Zusammenfassung bleibt hier.',
     loadingPanel: 'Translate Anywhere wird geladen…', loadingPanelHint: 'Einstellungen und Wörterbuchstatus werden vorbereitet.',
     fbTitle: 'Feedback', fbBug: 'Fehler', fbIdea: 'Idee', fbPraise: 'Gefällt mir', fbOther: 'Sonstiges',
     fbPlaceholder: 'Optional – ein paar Worte oder nur die Auswahl oben.',
@@ -238,17 +238,35 @@ class SettingsPanel {
     this.pendingFeedback = undefined;
     this.problemFocusToken = 0;
     this.problemLocatedThrough = 0;
+    this.cachedState = undefined;
+    this.ready = false;
+    this.refreshing = false;
+    this.refreshQueued = false;
   }
 
   resolveWebviewView(view) {
+    this.ready = false;
     this.view = view;
     view.webview.options = { enableScripts: true, localResourceRoots: [] };
     view.webview.onDidReceiveMessage(message => this.receive(message).catch(error =>
       this.post({ type: 'error', message: error instanceof Error ? error.message : String(error) })));
-    view.onDidChangeVisibility(() => { this.api.visibilityChanged?.(view.visible); if (view.visible) this.refresh(); });
-    view.onDidDispose(() => { this.view = undefined; this.language = undefined; this.focusTarget = undefined; this.problemFocusToken = 0; });
-    view.webview.html = this.html(STRINGS.en);
-    this.refresh();
+    view.onDidChangeVisibility(() => { this.api.visibilityChanged?.(view.visible); if (view.visible) this.refresh(0); });
+    view.onDidDispose(() => {
+      if (this.view !== view) return;
+      clearTimeout(this.pending);
+      this.pending = undefined;
+      this.refreshQueued = false;
+      this.view = undefined;
+      this.ready = false;
+      this.language = undefined;
+      this.focusTarget = undefined;
+      this.problemFocusToken = 0;
+    });
+    const state = this.api.initialState?.() || this.cachedState;
+    const language = STRINGS[state?.uiLanguage] ? state.uiLanguage : 'en';
+    this.cachedState = state;
+    this.language = language;
+    view.webview.html = this.html({ ...STRINGS.en, ...STRINGS[language] }, state);
   }
 
   // Scrolls to and highlights a control (e.g. the model list); kept until the page confirms, since the view may still be loading.
@@ -264,30 +282,48 @@ class SettingsPanel {
   }
 
   // Coalesces bursts of setting changes into one state push.
-  refresh() {
-    if (!this.view || this.pending) return;
+  refresh(delay = 50) {
+    if (!this.view || !this.ready) return;
+    if (this.refreshing) { this.refreshQueued = true; return; }
+    if (this.pending) return;
     this.pending = setTimeout(async () => {
       this.pending = undefined;
-      if (!this.view) return;
-      const state = await this.api.state();
-      const unseenThrough = state.problems?.unseenThrough || 0;
-      if (this.view.visible && !this.focusTarget && state.problemBadgeEnabled !== false && state.problems?.count > 0 &&
-          unseenThrough > this.problemLocatedThrough && this.problemFocusToken !== unseenThrough) {
-        this.focusTarget = 'fbProblems';
-        this.problemFocusToken = unseenThrough;
-      }
-      const language = STRINGS[state.uiLanguage] ? state.uiLanguage : 'en';
-      if (language !== this.language) {
-        this.language = language;
-        this.view.webview.html = this.html({ ...STRINGS.en, ...STRINGS[language] });
-      }
-      this.post({ type: 'state', state, focus: this.focusTarget, prefill: this.pendingFeedback });
+      const view = this.view;
+      if (!view) return;
+      this.refreshing = true;
       try {
-        this.view.badge = state.problems?.count > 0
-          ? { value: state.problems.count, tooltip: ((STRINGS[language] || STRINGS.en).fbProblemsBadge || STRINGS.en.fbProblemsBadge).replace('{0}', String(state.problems.count)) }
-          : undefined;
-      } catch { /* badges need VS Code 1.72+ */ }
-    }, 50);
+        const state = await this.api.state();
+        if (this.view !== view || this.refreshQueued) return;
+        this.cachedState = state;
+        const unseenThrough = state.problems?.unseenThrough || 0;
+        if (view.visible && !this.focusTarget && state.problemBadgeEnabled !== false && state.problems?.count > 0 &&
+            unseenThrough > this.problemLocatedThrough && this.problemFocusToken !== unseenThrough) {
+          this.focusTarget = 'fbProblems';
+          this.problemFocusToken = unseenThrough;
+        }
+        const language = STRINGS[state.uiLanguage] ? state.uiLanguage : 'en';
+        if (language !== this.language) {
+          this.language = language;
+          this.ready = false;
+          view.webview.html = this.html({ ...STRINGS.en, ...STRINGS[language] }, state);
+        } else {
+          this.post({ type: 'state', state, focus: this.focusTarget, prefill: this.pendingFeedback });
+        }
+        try {
+          view.badge = state.problems?.count > 0
+            ? { value: state.problems.count, tooltip: ((STRINGS[language] || STRINGS.en).fbProblemsBadge || STRINGS.en.fbProblemsBadge).replace('{0}', String(state.problems.count)) }
+            : undefined;
+        } catch { /* badges need VS Code 1.72+ */ }
+      } catch (error) {
+        if (this.view === view) this.post({ type: 'error', message: error instanceof Error ? error.message : String(error) });
+      } finally {
+        this.refreshing = false;
+        if (this.refreshQueued) {
+          this.refreshQueued = false;
+          this.refresh(0);
+        }
+      }
+    }, delay);
   }
 
   post(message) {
@@ -297,7 +333,7 @@ class SettingsPanel {
   async receive(message) {
     this.api.onMessage?.();
     switch (message.type) {
-      case 'ready': return this.refresh();
+      case 'ready': this.ready = true; return this.refresh(0);
       case 'focused': {
         const target = this.focusTarget;
         this.focusTarget = undefined;
@@ -358,9 +394,10 @@ class SettingsPanel {
     }
   }
 
-  html(s) {
+  html(s, initialState) {
     const nonce = crypto.randomBytes(16).toString('base64');
     const csp = `default-src 'none'; img-src data:; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';`;
+    const snapshot = JSON.stringify(initialState || null).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
     return `<!DOCTYPE html><html><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -490,10 +527,10 @@ class SettingsPanel {
   .vocabfoot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
   .vocabfoot a[hidden] { display: none; }
   /* Release line: one quiet sentence, not an alert. */
-  .note { display: flex; align-items: center; gap: 6px; margin: 4px 0 2px; padding: 3px 0 3px 8px; font-size: 12px;
+  .note { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; margin: 4px 0 2px; padding: 3px 0 3px 8px; font-size: 12px;
     border-left: 2px solid var(--vscode-textLink-foreground, #4daafc); }
-  .note span { flex: 1; opacity: .85; }
-  .note button.icon { opacity: .6; }
+  .note > span { min-width: 0; opacity: .85; overflow-wrap: anywhere; }
+  .note button.icon { width: 18px; flex: none; opacity: .6; }
   .note button.icon:hover { opacity: 1; background: transparent; }
   /* Feedback: choice chips, a plain text field and a disclosed attachment. */
   .problem-notice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 3px 8px; margin: 4px 0 8px; padding: 5px 7px;
@@ -538,7 +575,7 @@ class SettingsPanel {
 </div>
 <div class="banner" id="banner" role="alert" hidden><span id="bannerText"></span><button class="icon" id="bannerClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <div class="card error" id="staleCard" role="alert" hidden></div>
-<div class="note" id="releaseLine" hidden><span><span id="releaseLineText"></span> <a id="releaseFeedback">${s.releaseLineFeedback}</a></span><button class="icon" id="releaseClose" title="${s.close}" aria-label="${s.close}">×</button></div>
+<div class="note" id="releaseLine" hidden><span id="releaseLineText"></span><button class="icon" id="releaseClose" title="${s.close}" aria-label="${s.close}">×</button></div>
 <details class="sec" data-sec="integration" open>
   <summary>${s.integration}</summary>
   <div class="status"><span class="dot" id="intDot"></span><span id="intText"></span></div>
@@ -576,6 +613,8 @@ class SettingsPanel {
       <div class="inline"><input type="range" id="dotOpacity" data-key="dot.opacity" min="0.2" max="1" step="0.05"><output id="dotOpacityOut"></output></div>
       <label for="dotShape">${s.dotShape}</label>
       <select id="dotShape" data-key="dot.shape"><option value="circle">${s.dotCircle}</option><option value="rounded">${s.dotRounded}</option></select>
+      <label for="dotHoverThreshold">${s.dotHoverThreshold}</label>
+      <div class="inline"><input type="range" id="dotHoverThreshold" data-key="dot.hoverThreshold" min="1" max="12" step="1"><output id="dotHoverThresholdOut"></output></div>
       <span>${s.dotImage}</span>
       <div class="inline"><span class="thumb" id="dotThumb" hidden></span><button id="dotPick">${s.dotUseImage}</button><a id="dotRemove" hidden>${s.dotRemoveImage}</a></div>
     </div>
@@ -696,6 +735,7 @@ class SettingsPanel {
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
 const S = ${JSON.stringify(s)};
+const INITIAL_STATE = ${snapshot};
 const $ = id => document.getElementById(id);
 const fmt = (text, ...args) => text.replace(/\\{(\\d)\\}/g, (_, i) => args[i]);
 let state;
@@ -955,6 +995,7 @@ function renderDot(d) {
   set('dotColor', dot.color);
   set('dotBorderColor', dot.borderColor);
   set('dotShape', dot.shape);
+  set('dotHoverThreshold', dot.hoverThreshold);
   dotOutputs();
   for (const sw of document.querySelectorAll('.swatch')) {
     sw.style.setProperty('--c', sw.dataset.color);
@@ -975,6 +1016,7 @@ function dotOutputs() {
   $('dotSizeOut').textContent = $('dotSize').value + ' px';
   $('dotBorderOut').textContent = $('dotBorderWidth').value + ' px';
   $('dotOpacityOut').textContent = Math.round($('dotOpacity').value * 100) + '%';
+  $('dotHoverThresholdOut').textContent = $('dotHoverThreshold').value + ' px';
 }
 function toggleDotEditor(open = $('dotEditor').hidden) {
   $('dotEditor').hidden = !open;
@@ -982,7 +1024,7 @@ function toggleDotEditor(open = $('dotEditor').hidden) {
   vscode.setState({ ...(vscode.getState() || {}), dotEditor: open });
 }
 // Sliders and pickers repaint the preview while moving; the setting itself is written on "change".
-const DOT_LIVE = { dotSize: 'size', dotBorderWidth: 'borderWidth', dotOpacity: 'opacity', dotColor: 'color', dotBorderColor: 'borderColor', dotShape: 'shape' };
+const DOT_LIVE = { dotSize: 'size', dotBorderWidth: 'borderWidth', dotOpacity: 'opacity', dotHoverThreshold: 'hoverThreshold', dotColor: 'color', dotBorderColor: 'borderColor', dotShape: 'shape' };
 for (const [id, key] of Object.entries(DOT_LIVE)) {
   $(id).addEventListener('input', () => {
     if (!dot) return;
@@ -1093,7 +1135,6 @@ $('fbProblemsIgnore').addEventListener('click', () => { renderProblems(null); vs
 $('fbProblemsDisable').addEventListener('click', () => { state.problemBadgeEnabled = false; renderProblems(state.problems, false); vscode.postMessage({ type: 'setProblemBadge', enabled: false }); });
 $('fbProblemsEnable').addEventListener('click', () => vscode.postMessage({ type: 'setProblemBadge', enabled: true }));
 $('releaseClose').addEventListener('click', () => { $('releaseLine').hidden = true; vscode.postMessage({ type: 'dismissReleaseLine' }); });
-$('releaseFeedback').addEventListener('click', () => focusTarget('feedbackText'));
 // Feedback: details load only when the section is opened; nothing leaves VS Code without a click.
 let feedbackKind = 'bug';
 let feedbackAccount = '';
@@ -1213,7 +1254,7 @@ for (const input of document.querySelectorAll('[data-shortcut]')) {
     vscode.postMessage({ type: 'update', key: input.dataset.shortcut, value });
   });
 }
-window.addEventListener('message', ({ data }) => {
+function applyStateMessage(data) {
   if (data.type === 'state') {
     state = data.state;
     document.body.classList.add('ready');
@@ -1224,6 +1265,9 @@ window.addEventListener('message', ({ data }) => {
     if (data.focus) focusTarget(data.focus);
     if (data.prefill) applyFeedbackPrefill(data.prefill);
   }
+}
+window.addEventListener('message', ({ data }) => {
+  applyStateMessage(data);
   if (data.type === 'error') { $('bannerText').textContent = data.message; $('banner').hidden = false; }
   if (data.type === 'resizeIcon') resizeIcon(data.data, data.name);
   if (data.type === 'feedbackInfo') {
@@ -1267,6 +1311,7 @@ window.addEventListener('message', ({ data }) => {
     fillOnlineModels(state);
   }
 });
+if (INITIAL_STATE) applyStateMessage({ type: 'state', state: INITIAL_STATE });
 vscode.postMessage({ type: 'ready' });
 </script></body></html>`;
   }

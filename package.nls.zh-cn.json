@@ -42,6 +42,7 @@
   "config.dot.shape": "小圆点的形状。",
   "config.dot.shape.circle": "圆形",
   "config.dot.shape.rounded": "圆角方形",
+  "config.dot.hoverThreshold": "划词后，鼠标需要移动多少像素才算主动悬停并打开翻译（`1`–`12`，默认 `3`）。用于过滤轻微抖动，不需要把鼠标移出红点再移回来。 [在侧边栏中调整](command:translateAnywhere.openSidebar?%5B%22dotEditor%22%5D)。",
   "config.shortcuts.error": "格式：用 + 连接修饰键和一个按键，例如 Alt+Z、Ctrl+Shift+Y、F8；留空表示禁用。",
   "config.fullPage.mode": "全文翻译的显示方式。",
   "config.fullPage.mode.translationOnly": "仅译文：用译文替换原文（再按一次快捷键恢复原文）。",
@@ -75,5 +76,5 @@
   "command.openSurfaceSettings": "选择翻译范围",
   "command.openSidebar": "打开侧边栏",
   "config.feedback.problemBadge": "Translate Anywhere 记录到新的扩展自身问题时，显示侧边栏/活动栏角标并自动定位到“反馈”。关闭后仍可在“反馈”中被动查看，不会自动发送网络请求。",
-  "config.notifications.releaseNotes": "大/功能版本更新时显示一次右下角提示。补丁版本保持静默，下一次功能版本会精简汇总期间最重要的补丁变化；关闭后仍保留侧边栏中的温和说明。"
+  "config.notifications.releaseNotes": "侧边栏关闭时才显示功能版本摘要：“在侧边栏查看”为主要操作，反馈为次要操作，也可选择以后不再显示。"
 }

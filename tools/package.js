@@ -35,10 +35,14 @@ fs.mkdirSync(packageTemp, { recursive: true });
 const offlineIgnore = path.join(packageTemp, '.vscodeignore');
 fs.writeFileSync(offlineIgnore, ignore.split(/\r?\n/).filter(line => !DICTIONARY_RULES.includes(line)).join('\n'));
 
-// Prefer a local @vscode/vsce, then npx.
+// Prefer a local @vscode/vsce, then npx. On Windows call npx's JavaScript entry point directly:
+// spawning npx.cmd with shell:true concatenates arguments without quoting, which breaks the
+// absolute --ignoreFile path when the repository is under a corporate OneDrive path with spaces.
 const local = path.join(root, 'node_modules', '@vscode', 'vsce', 'vsce');
+const npxCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');
 const vsce = process.env.VSCE ? [process.execPath, process.env.VSCE] : fs.existsSync(local) ? [process.execPath, local]
-  : [process.platform === 'win32' ? 'npx.cmd' : 'npx', '--yes', '@vscode/vsce'];
+  : fs.existsSync(npxCli) ? [process.execPath, npxCli, '--yes', '@vscode/vsce']
+    : [process.platform === 'win32' ? 'npx.cmd' : 'npx', '--yes', '@vscode/vsce'];
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 try {

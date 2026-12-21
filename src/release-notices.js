@@ -27,6 +27,19 @@ const RELEASE_SUMMARIES = Object.freeze({
       zh: '\u51bb\u7ed3\u7a97\u53e3\u5b89\u5168\u63a5\u7ba1\u4e0e\u66f4\u53ef\u9760\u7684\u79bb\u7ebf\u67e5\u8bcd',
       de: 'Sichere Bridge-\u00dcbernahme und zuverl\u00e4ssige Offline-W\u00f6rtersuche'
     })
+  }),
+  '1.2.0': Object.freeze({
+    priority: 80,
+    toast: Object.freeze({
+      en: 'the sidebar is faster, and red-dot hover works reliably after either selection direction',
+      zh: '\u4fa7\u8fb9\u680f\u6253\u5f00\u66f4\u5feb\uff0c\u4ece\u5de6\u5f80\u53f3\u6216\u4ece\u53f3\u5f80\u5de6\u5212\u8bcd\u540e\u90fd\u80fd\u60ac\u505c\u7ea2\u70b9\u5373\u7ffb\u8bd1',
+      de: 'die Seitenleiste ist schneller, und das Zeigen auf den roten Punkt funktioniert in beide Markierrichtungen'
+    }),
+    sidebar: Object.freeze({
+      en: 'Faster sidebar and reliable red-dot hover',
+      zh: '\u4fa7\u8fb9\u680f\u66f4\u5feb\uff0c\u7ea2\u70b9\u60ac\u505c\u7ffb\u8bd1\u66f4\u7a33\u5b9a',
+      de: 'Schnellere Seitenleiste und zuverl\u00e4ssiger Rotpunkt-Hover'
+    })
   })
 });
 

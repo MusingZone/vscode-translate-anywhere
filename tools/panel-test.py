@@ -15,7 +15,8 @@ DUMP = r"""
 const m = require('module'); const load = m._load;
 m._load = (r, ...a) => r === 'vscode' ? {} : load(r, ...a);
 const { SettingsPanel, STRINGS } = require(process.argv[1]);
-process.stdout.write(SettingsPanel.prototype.html.call({}, STRINGS[process.argv[2]]));
+const initial = process.argv[3] ? JSON.parse(process.argv[3]) : undefined;
+process.stdout.write(SettingsPanel.prototype.html.call({}, STRINGS[process.argv[2]], initial));
 """
 
 # A VS Code-like dark theme so the page renders as it does in the sidebar.
@@ -57,6 +58,11 @@ def state(provider="vscode", lang="en"):
         "targetLanguage": "zh-CN",
         "languages": [{"code": "zh-CN", "label": "简体中文"}, {"code": "zh-TW", "label": "繁體中文"}, {"code": "ja", "label": "日本語"}, {"code": "en", "label": "English"}],
         "fullPageMode": "translationOnly", "autoAI": True,
+        "releaseLine": True,
+        "releaseLineText": {
+            "zh": "版本 1.2：侧边栏更快，红点悬停翻译更稳定。",
+            "de": "Version 1.2: Schnellere Seitenleiste und zuverlässiger Rotpunkt-Hover.",
+        }.get(lang, "Version 1.2: Faster sidebar and reliable red-dot hover."),
         "translationEngine": "ai", "releaseNotifications": True, "onlineProvider": "google", "onlineModelId": "", "onlineModels": [],
         "onlineModelsError": "", "hasMyMemoryEmail": False, "onlineSourceLanguage": "auto", "onlineAuthorized": False,
         "provider": provider,
@@ -84,7 +90,7 @@ def state(provider="vscode", lang="en"):
             ("pragmatic", "adj. 务实的"), ("ambiguous", "adj. 模棱两可的"), ("concise", "adj. 简明的"),
             ("idempotent", "adj. 幂等的"), ("latency", "n. 延迟"), ("deprecate", "v. 弃用"), ("throttle", "v. 节流")]],
         "markdownPreviewDefault": False,
-        "dot": {"size": 7, "color": "#e5484d", "borderWidth": 1, "borderColor": "#ffffff", "opacity": 0.85, "shape": "circle", "icon": "", "iconName": ""},
+        "dot": {"size": 7, "color": "#e5484d", "borderWidth": 1, "borderColor": "#ffffff", "opacity": 0.85, "shape": "circle", "hoverThreshold": 3, "icon": "", "iconName": ""},
     }
 
 
@@ -96,8 +102,11 @@ def node():
     return found
 
 
-def html(lang):
-    out = subprocess.run([node(), "-e", DUMP, str(ROOT / "src" / "panel.js"), lang], capture_output=True, text=True, encoding="utf-8", check=True)
+def html(lang, initial=None):
+    args = [node(), "-e", DUMP, str(ROOT / "src" / "panel.js"), lang]
+    if initial is not None:
+        args.append(json.dumps(initial, ensure_ascii=False))
+    out = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=True)
     return out.stdout
 
 
@@ -142,6 +151,10 @@ def main():
         wait("document.getElementById('version').textContent === 'v0.3.0'")
         posted()
         assert not page.is_visible("#initialLoading")
+        assert page.is_visible("#releaseLine")
+        assert page.locator("#releaseFeedback").count() == 0, "release notes must not hijack the user's next action"
+        assert page.is_visible("#releaseClose")
+        assert page.evaluate("document.getElementById('releaseLine').scrollWidth <= document.getElementById('releaseLine').clientWidth"), "release note must not overflow a narrow sidebar"
         page.uncheck("#showReleaseNotes")
         assert posted() == [{"type": "update", "key": "notifications.releaseNotes", "value": False}]
         assert not page.is_visible("#feedbackText")
@@ -329,6 +342,11 @@ def main():
         assert posted() == []
         page.eval_on_selector("#dotSize", "e => e.dispatchEvent(new Event('change', {bubbles: true}))")
         assert posted() == [{"type": "update", "key": "dot.size", "value": "20"}]
+        page.eval_on_selector("#dotHoverThreshold", "e => { e.value = 6; e.dispatchEvent(new Event('input', {bubbles: true})); }")
+        assert page.inner_text("#dotHoverThresholdOut") == "6 px"
+        assert posted() == []
+        page.eval_on_selector("#dotHoverThreshold", "e => e.dispatchEvent(new Event('change', {bubbles: true}))")
+        assert posted() == [{"type": "update", "key": "dot.hoverThreshold", "value": "6"}]
         page.click(".swatch[data-color='#0090ff']")
         assert posted() == [{"type": "update", "key": "dot.color", "value": "#0090ff"}]
         page.select_option("#dotShape", "rounded")
@@ -521,6 +539,17 @@ def main():
         post({"type": "state", "state": s})
         wait("document.getElementById('autoAI').disabled")
         assert not page.is_visible("#onlineSection") and not page.is_visible("#aiSection")
+
+        cached_html = html(lang, state("vscode", lang))
+        cached = browser.new_page(viewport={"width": 320, "height": 600})
+        cached.on("pageerror", lambda e: errors.append(str(e)))
+        cached.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        cached.add_init_script(INIT)
+        cached.route("https://panel-cached.test/", lambda route: route.fulfill(status=200, content_type="text/html; charset=utf-8", body=cached_html))
+        cached.goto("https://panel-cached.test/", wait_until="domcontentloaded")
+        assert not cached.is_visible("#initialLoading"), "the embedded snapshot must render without waiting for the host"
+        assert cached.inner_text("#version") == "v0.3.0"
+        cached.close()
         browser.close()
     assert not errors, errors
     print("PANEL TEST PASSED", lang)

@@ -42,6 +42,7 @@
   "config.dot.shape": "Form des Auswahlpunkts.",
   "config.dot.shape.circle": "Kreis",
   "config.dot.shape.rounded": "Abgerundetes Quadrat",
+  "config.dot.hoverThreshold": "Wie viele Pixel sich die Maus nach dem Markieren bewegen muss, bevor ein Hover über den Punkt die Übersetzung öffnet (`1`–`12`, Standard `3`). Filtert leichtes Zittern, ohne dass die Maus den Punkt verlassen und wieder betreten muss. [In der Seitenleiste anpassen](command:translateAnywhere.openSidebar?%5B%22dotEditor%22%5D).",
   "config.shortcuts.error": "Modifizierer mit + verbinden, dazu eine Taste, z. B. Alt+Z, Ctrl+Shift+Y oder F8. Leer lassen zum Deaktivieren.",
   "config.fullPage.mode": "Wie die Seitenübersetzung angezeigt wird.",
   "config.fullPage.mode.translationOnly": "Nur Übersetzung: ersetzt den Originaltext (Tastenkombination erneut drücken zum Wiederherstellen).",
@@ -75,5 +76,5 @@
   "command.openSurfaceSettings": "Auswählen, wo übersetzt wird",
   "command.openSidebar": "Seitenleiste öffnen",
   "config.feedback.problemBadge": "Zeigt ein Badge in Seitenleiste/Aktivitätsleiste und öffnet Feedback automatisch, wenn Translate Anywhere ein neues Erweiterungsproblem erfasst. Wenn deaktiviert, bleiben Probleme im Feedback passiv verfügbar; es wird keine automatische Netzwerkanfrage gesendet.",
-  "config.notifications.releaseNotes": "Zeigt bei Haupt- oder Funktionsversionen eine Benachrichtigung rechts unten. Patch-Versionen bleiben still; die n\u00e4chste Funktionsversion fasst die wichtigsten Zwischen\u00e4nderungen zusammen. Deaktiviert bleibt die ruhigere Seitenleisten-Notiz erhalten."
+  "config.notifications.releaseNotes": "Zeigt bei geschlossenem Seitenleistenbereich eine kurze Funktionsrelease-Zusammenfassung. \"In Seitenleiste ansehen\" ist die Hauptaktion, Feedback bleibt sekund\u00e4r, und der Hinweis kann dauerhaft ausgeblendet werden."
 }

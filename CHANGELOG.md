@@ -2,6 +2,17 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.0] - 2026-12-21
+
+### Fixed
+- Hovering the red dot now opens the translation after a left-to-right selection. Hover handling no longer depends on Chromium emitting `pointerenter`; a configurable 3 px movement threshold avoids tiny jitter without requiring the pointer to leave and re-enter the dot.
+
+### Changed
+- The sidebar opens faster: it keeps its page while hidden, activates directly when its view is opened, renders the correct interface language and a cached state on the first load, lazy-loads model analysis, refreshes expensive state in parallel and serializes overlapping refreshes.
+- Compatible updates no longer ask for a renderer reload just because files changed: reload is requested only for a first patch, a genuinely changed renderer stub/relay, a stale loaded window or a failed runtime hot swap.
+- Feature-release notices keep a short summary of what changed, appear only while the Translate Anywhere sidebar is closed, and put "View in sidebar" before the secondary Share feedback action. The in-sidebar close control remains visible at narrow widths.
+- When a Markdown preview or another webview fails with VS Code's "Could not register service worker: InvalidStateError…" error (a VS Code/Chromium bug, microsoft/vscode#125993, that only a full quit clears), the extension adds one short, non-actionable reminder. Webviews keep VS Code's own service-worker flow; static patch changes now invalidate older installations automatically so the diagnostic is not skipped after an upgrade.
+
 ## [1.1.1] - 2026-12-13
 
 ### Changed

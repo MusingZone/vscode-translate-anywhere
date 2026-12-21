@@ -416,6 +416,13 @@ function immersiveUI(config, transport, host) {
   // Webview documents are one surface each; the workbench document hosts several, told apart by container.
   // VS Code puts the owning extension ID on the webview preload URL, not in the content's HTML.
   const isOwnWebview = new URLSearchParams(location.search).get('extensionId')?.toLowerCase() === 'musingzone.vscode-translate-anywhere';
+  // The patched webview preload records Chromium refusing the webview's service worker; the error VS Code shows
+  // does not say that only a full quit clears it, so ask the extension to explain.
+  if (location.protocol === 'vscode-webview:' && !isOwnWebview && !config.browser) {
+    const reportWorkerFailure = () => request('/webview', { problem: 'service-worker', name: String(globalThis.__imtWorkerFailure || 'Error').slice(0, 40) }).catch(() => {});
+    if (globalThis.__imtWorkerFailure) reportWorkerFailure();
+    else globalThis.addEventListener?.('imt-worker-failure', reportWorkerFailure, { once: true });
+  }
   function scopeFor(doc) {
     if (config.browser && doc === document) return 'browser';
     if (doc.querySelector('#vscode-markdown-preview-data')) return 'markdownPreview';
@@ -692,14 +699,19 @@ function immersiveUI(config, transport, host) {
     let revision = 0;
     let pointerDownInPanel = false;
     // While the user is still drag-selecting, the dot stays hidden (it would otherwise chase the mouse and
-    // open the panel mid-drag). If the mouse is released on top of the dot, hover only arms after it leaves.
+    // open the panel mid-drag). After release, hover depends on a real pointer move, not on Chromium emitting
+    // pointerenter when the hidden element becomes visible. This also keeps keyboard selections quiet until
+    // the user actually moves the mouse.
     let dragging = false;
-    let armed = true;
     let mouseX = -1;
     let mouseY = -1;
-    const nearDot = (x, y) => {
+    let hoverOriginX = -1;
+    let hoverOriginY = -1;
+    const HOVER_HIT_MARGIN = 3;
+    const overDot = (x, y) => {
       const r = dot.getBoundingClientRect();
-      return x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8;
+      return x >= r.left - HOVER_HIT_MARGIN && x <= r.right + HOVER_HIT_MARGIN &&
+        y >= r.top - HOVER_HIT_MARGIN && y <= r.bottom + HOVER_HIT_MARGIN;
     };
     let lookupPromise;
     let lookupRequest = () => Promise.resolve({ found: false });
@@ -869,8 +881,6 @@ function immersiveUI(config, transport, host) {
       ai.textContent = engineText('Button');
       setStar(false);
       star.hidden = selected.length > 200;
-      position(dot, value.point.x, value.point.y);
-      armed = mouseX < 0 || !nearDot(mouseX, mouseY);
       const starFor = selected;
       if (!star.hidden) {
         request('/vocab', { text: selected, action: 'has' })
@@ -892,6 +902,9 @@ function immersiveUI(config, transport, host) {
       lookupRetried = false;
       lookupPromise = lookupRequest();
       lookupPromise.catch(error => console.error('[Translate Anywhere] Dictionary request failed:', error.message));
+      position(dot, value.point.x, value.point.y);
+      hoverOriginX = mouseX;
+      hoverOriginY = mouseY;
     }
     async function show() {
       if (!selected || disabled) return;
@@ -954,18 +967,26 @@ function immersiveUI(config, transport, host) {
       source.textContent = data.source;
       placePanel();
     }
-    listen(dot, 'pointerenter', event => { if ((!config.browser || event.isTrusted) && armed) show(); });
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
       later(select, 0);
     };
-    listen(win, 'pointermove', event => {
+    const movePointer = event => {
+      const previousX = mouseX;
+      const previousY = mouseY;
       mouseX = event.clientX;
       mouseY = event.clientY;
       if (dragging && !(event.buttons & 1)) endDrag();
-      if (!armed && !nearDot(mouseX, mouseY)) armed = true;
-    }, { passive: true, capture: true });
+      const hovered = dot.matches(':hover') || overDot(mouseX, mouseY);
+      const configuredThreshold = Number(settings.dot?.hoverThreshold);
+      const threshold = Number.isFinite(configuredThreshold) ? Math.min(12, Math.max(1, configuredThreshold)) : 3;
+      const moved = previousX < 0 || Math.abs(mouseX - previousX) > 0.1 || Math.abs(mouseY - previousY) > 0.1;
+      const intended = hoverOriginX < 0 || Math.hypot(mouseX - hoverOriginX, mouseY - hoverOriginY) + Number.EPSILON >= threshold;
+      if (!dragging && !dot.hidden && panel.hidden && hovered && moved && intended && event.isTrusted) show();
+    };
+    listen(win, 'pointermove', movePointer, { passive: true, capture: true });
+    listen(win, 'mousemove', movePointer, { passive: true, capture: true });
     // mousedown is a fallback in case a host widget captures/cancels the pointer stream.
     const startDrag = event => {
       mouseX = event.clientX;
@@ -1018,11 +1039,8 @@ function immersiveUI(config, transport, host) {
     }, true);
     listen(win, 'mouseup', endDrag, true);
     listen(win, 'dragend', endDrag, true);
-    listen(win, 'pointerup', () => {
-      if (!dragging) return;
-      dragging = false;
-      later(select, 0);
-    }, true);
+    listen(win, 'pointerup', endDrag, true);
+    listen(win, 'pointercancel', endDrag, true);
     listen(win, 'blur', () => { dragging = false; });
     if (!config.browser) listen(dot, 'focus', show);
     listen(dot, 'click', event => { if (!config.browser || event.isTrusted) show(); });
@@ -1039,7 +1057,9 @@ function immersiveUI(config, transport, host) {
       if (!wasPanel) later(select, 0);
     });
     listen(doc, 'selectionchange', () => later(select, 20));
-    listen(doc, 'keydown', event => { if (event.key === 'Escape') hide(); });
+    listen(doc, 'keydown', event => {
+      if (event.key === 'Escape') hide();
+    });
     listen(doc, 'pointerdown', event => {
       if (!panel.contains(event.target) && event.target !== dot) hide();
     });

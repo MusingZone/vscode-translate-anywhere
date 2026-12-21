@@ -10,17 +10,20 @@ const { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator } = require('./onli
 const { SettingsPanel } = require('./panel');
 const { compareVersions, createBridge, PORT, PORTS } = require('./bridge');
 const { applyPatch, restorePatch, inspectInstallation, withPatchLock, patchConfig, patchedAfter, pruneStaleStates, runtimeModule } = require('./patcher');
-const ui = require('./ui');
+let runtimeUi;
+const runtimeSource = () => (runtimeUi ||= require('./ui').toString());
 const BRIDGE_GENERATION = 'renderer-relay-v1';
 const { elevatedMaintenance, readOnlyInstallReason } = require('./elevation');
 const { Vocabulary, mergeVocabulary } = require('./vocabulary');
 const { AREAS, ERROR_CODES, FEEDBACK_REQUEST_FILE, buildErrorPrefill, buildFeedbackDraft, createProblemNotifier, claimFeedbackRequest, feedbackBrowserUrl, sanitizeErrorDetail, submitFeedbackIssue, writeFeedbackRequest } = require('./feedback');
-const models = require('./models');
+let modelsModule;
+const models = () => (modelsModule ||= require('./models'));
 const { migrateEngineDefault, resolveTranslationEngine } = require('./migrate');
 const { createPromptManager } = require('./prompts');
 const { releaseNoticeFor } = require('./release-notices');
 const { verifyProof, readOwner, writeOwner, withTakeoverLock, probeBridgeLadder, createFrozenDetector, canTakeOver, newerOwnerWins } = require('./bridge-election');
 const BRIDGE_PORTS = PORTS || [PORT, PORT + 1, PORT + 2];
+const LEGACY_AUTO_MODEL = '@auto';
 
 const SECTION = 'translateAnywhere';
 // Settings and state of the pre-release build that was published under a different name.
@@ -141,10 +144,10 @@ async function activate(context) {
   // The window's UI is loaded before its extension host starts: patches written after this moment are not running here.
   const uiLoadedBefore = Date.now() - process.uptime() * 1000;
   const runtimeConfig = () => patchConfig({
-    endpoint: `http://127.0.0.1:${PORT}`, endpoints: BRIDGE_PORTS.map(port => `http://127.0.0.1:${port}`), token, runtime: ui.toString(), version
+    endpoint: `http://127.0.0.1:${PORT}`, endpoints: BRIDGE_PORTS.map(port => `http://127.0.0.1:${port}`), token, runtime: runtimeSource(), version
   });
   const runtimeIdentity = () => runtimeConfig().runtimeHash.slice(0, 16);
-  const downloadableRuntime = () => ui.toString() + (process.env.TRANSLATE_ANYWHERE_TEST_RUNTIME_SUFFIX || '');
+  const downloadableRuntime = () => runtimeSource() + (process.env.TRANSLATE_ANYWHERE_TEST_RUNTIME_SUFFIX || '');
   const VOCABULARY_SYNC_KEY = 'vocabulary.sync.v1';
   context.globalState.setKeysForSync([VOCABULARY_SYNC_KEY]);
   const vocabulary = new Vocabulary(path.join(stateFolder, 'vocabulary.json'), { onChange: () => syncVocabulary() });
@@ -234,11 +237,11 @@ async function activate(context) {
     try {
       const files = stateDatabases();
       if (files.length) {
-        const stored = models.readStoredModels(files);
-        excluded = models.parseExcludedModels(stored.cached);
+        const stored = models().readStoredModels(files);
+        excluded = models().parseExcludedModels(stored.cached);
         source = JSON.stringify(stored);
-        set = models.parseHiddenModels(stored);
-        const picker = models.visibilityPicker(stored);
+        set = models().parseHiddenModels(stored);
+        const picker = models().visibilityPicker(stored);
         const description = picker.from === 'fallback'
           ? `models visible in every candidate picker (standard + ${picker.types.join(' + ')}): VS Code did not record which Chat picker is in use`
           : `${picker.types.length ? picker.types.join(' + ') : 'standard'} picker (from ${picker.from})`;
@@ -255,31 +258,31 @@ async function activate(context) {
   const visibleModels = async () => {
     const list = await vscode.lm.selectChatModels({});
     const hidden = hiddenModels();
-    return list.filter(model => !models.isRouterModel(model) && !models.isHidden(model, hidden));
+    return list.filter(model => !models().isRouterModel(model) && !models().isHidden(model, hidden));
   };
   const selectableModel = async modelId => {
     const list = await vscode.lm.selectChatModels({ id: modelId });
     hiddenModels();
-    return list.find(model => !models.isRouterModel(model) && !models.isHidden(model, hiddenCache.excluded));
+    return list.find(model => !models().isRouterModel(model) && !models().isHidden(model, hiddenCache.excluded));
   };
   // The saved model; the "Auto" choice of earlier versions counts as no choice.
   const configuredModelId = () => {
     const modelId = config().get('ai.modelId', '');
-    return modelId === models.LEGACY_AUTO_MODEL ? '' : modelId;
+    return modelId === LEGACY_AUTO_MODEL ? '' : modelId;
   };
   const noModelsError = () => new Error(L('No VS Code language model is available. Sign in to GitHub Copilot or configure a model provider first.',
     '没有可用的 VS Code 语言模型。请先登录 Copilot 或配置模型提供程序。',
     'Kein VS Code-Sprachmodell verfügbar. Melden Sie sich zuerst bei GitHub Copilot an oder konfigurieren Sie einen Modellanbieter.'));
   // Speed-test results ({status, median, first, min, max, runs}), kept across sessions for the sidebar and the model picker.
   const modelTimings = new Map(Object.entries(context.globalState.get('modelTimings', {})));
-  const speedRank = model => models.timingRank(modelTimings.get(model.id));
+  const speedRank = model => models().timingRank(modelTimings.get(model.id));
   // A realistic UI sentence; one word measured mostly network noise and let large models look fast.
   const BENCHMARK_TEXT = 'This update makes search results appear faster and fixes a crash when you open very large files.';
   // Measures only models this extension may already use, so no consent dialog pops up per provider. Each model gets
   // an untimed warm-up and three timed runs (median), at most two requests at a time. Then the fastest lightweight model
   // picks the ones for the "Recommended" group (onProgress gets phase 'advice' meanwhile).
   async function measureModels(list, onProgress, token) {
-    const results = await models.benchmark(list, async model => {
+    const results = await models().benchmark(list, async model => {
       const started = performance.now();
       let first;
       await runModel(model, BENCHMARK_TEXT, 20000, () => { first ??= performance.now() - started; }, undefined, token);
@@ -302,15 +305,15 @@ async function activate(context) {
   // Ids the user's own model judged lightweight and good for translation after the last speed test (empty: none known).
   const modelAdvice = () => new Set(context.globalState.get('modelAdvice', { ids: [] }).ids || []);
   async function adviseModels(list, token) {
-    const advisor = models.pickAdvisor(list.filter(model => modelTimings.get(model.id)?.status === 'ok'), speedRank);
+    const advisor = models().pickAdvisor(list.filter(model => modelTimings.get(model.id)?.status === 'ok'), speedRank);
     let ids = [];
     if (advisor) {
       try {
-        const prompt = models.advicePrompt(list.map(model => ({
+        const prompt = models().advicePrompt(list.map(model => ({
           id: model.id, name: model.name, vendor: model.vendor, family: model.family, timing: modelTimings.get(model.id)
         })));
         const answer = await askModel(advisor, prompt, 30000, token);
-        ids = models.parseAdvice(answer, list.map(model => model.id)) ?? [];
+        ids = models().parseAdvice(answer, list.map(model => model.id)) ?? [];
         output.appendLine(`Recommended by ${advisor.id}: ${ids.length ? ids.join(', ') : '(none)'}`);
       } catch (error) {
         output.appendLine(`Model recommendation skipped (${errorText(error)}).`);
@@ -367,7 +370,7 @@ async function activate(context) {
   context.subscriptions.push({ dispose: () => clearTimeout(defaultTimer) });
   async function ensureDefaultModel() {
     if (translationEngine() !== 'ai') return;
-    if (config().get('ai.modelId', '') === models.LEGACY_AUTO_MODEL) {
+    if (config().get('ai.modelId', '') === LEGACY_AUTO_MODEL) {
       await config().update('ai.modelId', undefined, vscode.ConfigurationTarget.Global);
       output.appendLine('The "Auto" translation model choice was removed; please choose a model.');
     }
@@ -393,7 +396,7 @@ async function activate(context) {
     }
     const visible = await visibleModels();
     if (!visible.length) throw noModelsError();
-    const fallback = borrow && models.pickPreferred(visible);
+    const fallback = borrow && models().pickPreferred(visible);
     if (fallback) return { model: fallback, temporary: true };
     throw new Error(L('No translation model chosen yet. Pick one in the Translate Anywhere sidebar (AI engine → Model).',
       '尚未选择翻译模型。请在 Translate Anywhere 侧边栏的「AI 引擎 → 模型」中选择。',
@@ -509,6 +512,13 @@ async function activate(context) {
     return id === 'vscode' || Object.hasOwn(PROVIDERS, id) ? id : 'vscode';
   };
   const secretKey = id => `translateAnywhere.apiKey.${id}`;
+  const secretCache = new Map();
+  async function readSecret(key) {
+    if (secretCache.has(key)) return secretCache.get(key);
+    const value = await context.secrets.get(key) || '';
+    secretCache.set(key, value);
+    return value;
+  }
   const AI_PROFILES_KEY = 'aiProfiles.v1';
   const aiProfiles = () => ({ ...(context.globalState.get(AI_PROFILES_KEY, {}) || {}) });
   async function saveAiProfile(id = aiProvider()) {
@@ -677,8 +687,13 @@ async function activate(context) {
       placeHolder: preset.keyUrl ? L(`Get a key: ${preset.keyUrl}`, `\u83b7\u53d6 Key\uff1a${preset.keyUrl}`, `Schl\u00fcssel: ${preset.keyUrl}`) : ''
     });
     if (value === undefined) return false;
-    if (value.trim()) await context.secrets.store(secretKey(id), value.trim());
-    else await context.secrets.delete(secretKey(id));
+    if (value.trim()) {
+      await context.secrets.store(secretKey(id), value.trim());
+      secretCache.set(secretKey(id), value.trim());
+    } else {
+      await context.secrets.delete(secretKey(id));
+      secretCache.set(secretKey(id), '');
+    }
     panel?.refresh();
     return true;
   }
@@ -695,8 +710,13 @@ async function activate(context) {
         : L('Enter a valid email address or leave it empty.', '\u8bf7\u8f93\u5165\u6709\u6548\u90ae\u7bb1\u6216\u7559\u7a7a\u3002', 'G\u00fcltige E-Mail-Adresse eingeben oder leer lassen.')
     });
     if (value === undefined) return;
-    if (value.trim()) await context.secrets.store(myMemoryEmailSecret, value.trim());
-    else await context.secrets.delete(myMemoryEmailSecret);
+    if (value.trim()) {
+      await context.secrets.store(myMemoryEmailSecret, value.trim());
+      secretCache.set(myMemoryEmailSecret, value.trim());
+    } else {
+      await context.secrets.delete(myMemoryEmailSecret);
+      secretCache.set(myMemoryEmailSecret, '');
+    }
     panel?.refresh();
   }
   // QuickPick of AI engines; switching resets the per-provider endpoint/model overrides.
@@ -1056,8 +1076,8 @@ async function activate(context) {
     };
   };
   // Look of the selection dot. A custom image lives in globalState (a data URI would clutter settings.json).
-  const DOT_DEFAULTS = { size: 7, color: '#e5484d', borderWidth: 1, borderColor: '#ffffff', opacity: 0.85, shape: 'circle' };
-  const DOT_NUMBERS = { size: [4, 32], borderWidth: [0, 4], opacity: [0.2, 1] };
+  const DOT_DEFAULTS = { size: 7, color: '#e5484d', borderWidth: 1, borderColor: '#ffffff', opacity: 0.85, shape: 'circle', hoverThreshold: 3 };
+  const DOT_NUMBERS = { size: [4, 32], borderWidth: [0, 4], opacity: [0.2, 1], hoverThreshold: [1, 12] };
   const hexColor = (value, fallback) => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
   function dotStyle() {
     const get = key => config().get(`dot.${key}`, DOT_DEFAULTS[key]);
@@ -1068,7 +1088,7 @@ async function activate(context) {
     };
     const icon = context.globalState.get('dotIcon');
     return {
-      size: number('size'), borderWidth: number('borderWidth'), opacity: number('opacity'),
+      size: number('size'), borderWidth: number('borderWidth'), opacity: number('opacity'), hoverThreshold: number('hoverThreshold'),
       color: hexColor(get('color'), DOT_DEFAULTS.color), borderColor: hexColor(get('borderColor'), DOT_DEFAULTS.borderColor),
       shape: get('shape') === 'rounded' ? 'rounded' : 'circle',
       icon: typeof icon?.data === 'string' ? icon.data : ''
@@ -1183,6 +1203,17 @@ async function activate(context) {
     if (choice === always) await setMarkdownPreviewDefault(true);
     if (choice === once) await vscode.commands.executeCommand('markdown.showPreview', document.uri);
   }
+  // Chromium can leave a long-running VS Code process unable to register webview service workers.
+  // Keep the explanation brief and non-actionable; VS Code already shows the technical error.
+  let lastWorkerFailureNotice = -Infinity;
+  async function explainWebviewWorkerFailure() {
+    if (Date.now() - lastWorkerFailureNotice < 10 * 60 * 1000) return;
+    lastWorkerFailureNotice = Date.now();
+    await vscode.window.showWarningMessage(L(
+      'Webview unavailable. Fully quit all VS Code windows, then reopen.',
+      'Webview 无法启动。请完全退出所有 VS Code 窗口后重新打开。',
+      'Webview nicht verfügbar. VS Code vollständig beenden und neu öffnen.'));
+  }
   // A short practice page in the Markdown preview, written in the interface language around English sample text.
   async function openPractice() {
     if (!config().get('integration.enabled', false)) {
@@ -1264,6 +1295,23 @@ async function activate(context) {
     const result = await response.json().catch(() => ({}));
     return response.ok && result.handover === true ? 'accepted' : 'refused';
   }
+  async function retireOlderSecondaryBridges() {
+    if (!server) return;
+    for (const port of BRIDGE_PORTS) {
+      if (port === bridgePort) continue;
+      let status;
+      try { status = await probeSharedBridge(port); }
+      catch { continue; }
+      const ownerVersion = typeof status?.version === 'string' ? status.version : '';
+      const comparison = ownerVersion ? compareVersions(version, ownerVersion) : 0;
+      const ownerBuild = typeof status.runtimeHash === 'string' ? status.runtimeHash : status.uiHash;
+      const sameVersionBuild = comparison === 0 && ownerBuild && ownerBuild !== runtimeIdentity() &&
+        (!Number.isSafeInteger(status.runtimeStartedAt) || runtimeStartedAt > status.runtimeStartedAt);
+      if (!ownerVersion || (comparison <= 0 && !sameVersionBuild)) continue;
+      const outcome = await requestHandover({ port, sameVersionBuild }).catch(() => 'refused');
+      if (outcome === 'accepted') output.appendLine(`Retired stale ${ownerVersion} bridge on 127.0.0.1:${port}.`);
+    }
+  }
   function handOver(request) {
     const requester = typeof request === 'string' ? { version: request } : request;
     const comparison = compareVersions(requester.version, version);
@@ -1308,6 +1356,7 @@ async function activate(context) {
     onHandover: handOver,
     onTip: action => recordTip(action).catch(logError),
     onFeedback: payload => writeFeedbackRequest(stateFolder, payload),
+    onWebviewProblem: ({ name }) => { if (name === 'InvalidStateError') explainWebviewWorkerFailure().catch(logError); },
     isEnabled: () => config().get('integration.enabled', false),
     shouldMove: () => movedBridge,
     onRuntimeStatus: info => { rendererSwapReports++; rendererHotSwap = info.hotSwap; if (!info.hotSwap && info.hash) rendererFallbackHash = info.hash; },
@@ -1374,6 +1423,7 @@ async function activate(context) {
     const owned = server;
     context.subscriptions.push({ dispose: () => owned.close() });
     output.appendLine(`Local bridge listening on 127.0.0.1:${bridgePort}`);
+    setTimeout(() => retireOlderSecondaryBridges().catch(logNote), 2000);
   }
   let takeoverLogOnce = false;
   async function takeOverFrozenOwner() {
@@ -1437,7 +1487,7 @@ async function activate(context) {
   async function maintainUnlocked(mode) {
     try {
       return mode === 'apply'
-        ? applyPatch(vscode.env.appRoot, stateFolder, ui.toString(), runtimeConfig())
+        ? applyPatch(vscode.env.appRoot, stateFolder, runtimeSource(), runtimeConfig())
         : restorePatch(vscode.env.appRoot, stateFolder, true);
     } catch (error) {
       if (!['EACCES', 'EPERM', 'EROFS'].includes(error.code)) throw error;
@@ -1537,7 +1587,7 @@ async function activate(context) {
       return;
     }
     pendingActivationMessage = '';
-    const reload = { title: L('Reload now (recommended)', '立即重载（推荐）', 'Neu laden (empfohlen)') };
+    const reload = { title: L('Reload now', '立即重载', 'Jetzt neu laden') };
     const freshWindow = { title: L('Use a new window', '改用新窗口', 'Neues Fenster verwenden') };
     const later = { title: L('Not now', '暂不处理', 'Nicht jetzt'), isCloseAffordance: true };
     const choice = await vscode.window.showInformationMessage(message, reload, freshWindow, later);
@@ -1551,16 +1601,15 @@ async function activate(context) {
   async function offerReleaseNote() {
     if (!upgradedFromZero || !releaseNotice || !config().get('notifications.releaseNotes', true) ||
         context.globalState.get(RELEASE_NOTE_SHOWN) || !vscode.window.state.focused) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
     await context.globalState.update(RELEASE_NOTE_SHOWN, true);
-    const feedback = L('Share feedback', '\u53cd\u9988\u4e00\u4e0b', 'Feedback geben');
-    const hide = L("Don't show again", '\u4ee5\u540e\u4e0d\u518d\u663e\u793a', 'Nicht mehr anzeigen');
-    const message = releaseNotice.toast[uiLanguage()];
-    const autoRestart = L('Restart extensions automatically', '\u66f4\u65b0\u540e\u81ea\u52a8\u91cd\u542f\u6269\u5c55', 'Erweiterungen automatisch neu starten');
-    let supportsAutoRestart = false;
-    try { const inspection = vscode.workspace.getConfiguration('extensions').inspect('autoRestart'); supportsAutoRestart = Object.values(inspection || {}).some(value => value !== undefined); } catch {}
-    const choice = await vscode.window.showInformationMessage(message, feedback, ...(supportsAutoRestart ? [autoRestart] : []), hide);
-    if (choice === feedback) await reportIssue();
-    else if (choice === autoRestart) await vscode.workspace.getConfiguration('extensions').update('autoRestart', true, vscode.ConfigurationTarget.Global);
+    if (panel?.view?.visible) return;
+    const view = { title: L('View in sidebar', '\u5728\u4fa7\u8fb9\u680f\u67e5\u770b', 'In Seitenleiste ansehen') };
+    const feedback = { title: L('Share feedback', '\u53cd\u9988\u4e00\u4e0b', 'Feedback geben') };
+    const hide = { title: L("Don't show again", '\u4ee5\u540e\u4e0d\u518d\u663e\u793a', 'Nicht mehr anzeigen'), isCloseAffordance: true };
+    const choice = await vscode.window.showInformationMessage(releaseNotice.toast[uiLanguage()], view, feedback, hide);
+    if (choice === view) await vscode.commands.executeCommand(`${SettingsPanel.viewType}.focus`);
+    else if (choice === feedback) await reportIssue();
     else if (choice === hide) await config().update('notifications.releaseNotes', false, vscode.ConfigurationTarget.Global);
   }
   async function offerInactiveCodeReload(message) {
@@ -1579,6 +1628,8 @@ async function activate(context) {
     // Another window (or an earlier run) may have patched after this window's UI was loaded.
     const loadedStale = !result.changed && patchedAfter(vscode.env.appRoot, stateFolder, uiLoadedBefore);
     const runtimeNeedsReload = result.runtimeChanged === true && rendererHotSwap === false && rendererFallbackHash && rendererFallbackHash !== runtimeConfig().runtimeHash;
+    const rendererActivationNeeded = Boolean((result.changed && result.hadPatch !== true) ||
+      result.rendererChanged || loadedStale || runtimeNeedsReload);
     if (result.browserUnsupported) {
       const message = L('Translate Anywhere: this VS Code version has an unsupported integrated browser layout. Other surfaces remain available.',
         'Translate Anywhere：当前 VS Code 的内嵌浏览器布局暂不受支持，其他界面仍可使用。',
@@ -1591,9 +1642,9 @@ async function activate(context) {
         return undefined;
       }, logError).catch(logError);
     }
-    patchStatus = result.changed || loadedStale
+    patchStatus = rendererActivationNeeded || result.mainChanged
       ? 'Webviews ready after reopening; Chat/Settings need a new or reloaded window'
-      : 'Installed and up to date';
+      : result.changed ? 'Updated and active; new webviews use the latest integration' : 'Installed and up to date';
     output.appendLine(patchStatus);
     panel?.refresh();
     if (userInitiated && context.globalState.get('sidebarIntroductionPending') === true && !context.globalState.get('sidebarIntroduced')) {
@@ -1605,18 +1656,13 @@ async function activate(context) {
       await offerFullRestart(L('Translate Anywhere removed a legacy BrowserView main-process patch. After saving your work, fully quit and reopen VS Code once to unload that old in-memory code. The new integration does not modify the main process.',
         'Translate Anywhere 已移除旧版内嵌浏览器主进程补丁。保存工作后，请完整退出并重新打开 VS Code 一次，以卸载旧版已驻留内存的代码；新架构不会再修改主进程。',
         'Translate Anywhere hat einen alten BrowserView-Hauptprozess-Patch entfernt. Speichern Sie Ihre Arbeit und starten Sie VS Code einmal vollständig neu, um den alten Speicherstand zu entladen. Die neue Integration ändert den Hauptprozess nicht.'));
-    } else if (result.changed) {
+    } else if (rendererActivationNeeded) {
       await offerActivation(L(
-        'Translate Anywhere is ready. Reload to finish; a running Chat/Agent turn may be interrupted.',
-        'Translate Anywhere 已就绪。重载后完成启用；进行中的 Chat/Agent 回合可能被中断。',
-        'Translate Anywhere ist bereit. Neu laden schließt die Einrichtung ab; ein laufender Chat-/Agent-Turn könnte unterbrochen werden.'));
-    } else if (loadedStale || runtimeNeedsReload) {
-      await offerActivation(L(
-        'Translate Anywhere was updated. Reload to finish; a running Chat/Agent turn may be interrupted.',
-        'Translate Anywhere 已更新。重载后完成启用；进行中的 Chat/Agent 回合可能被中断。',
-        'Translate Anywhere wurde aktualisiert. Neu laden schließt die Einrichtung ab; ein laufender Chat-/Agent-Turn könnte unterbrochen werden.'));
+        'Translate Anywhere needs a fresh renderer for this change. Reload, or use a new window while Chat is busy.',
+        'Translate Anywhere 的这项变更需要新的渲染器。请重载；若 Chat 正在运行，也可以先开新窗口。',
+        'Translate Anywhere benötigt für diese Änderung einen frischen Renderer. Neu laden oder bei aktivem Chat ein neues Fenster verwenden.'));
     }
-    return result.mainChanged || result.changed || loadedStale || runtimeNeedsReload;
+    return result.mainChanged || rendererActivationNeeded;
   }
   async function enable() {
     if (!config().get('integration.enabled', false)) {
@@ -1931,7 +1977,6 @@ async function activate(context) {
   }, 10000);
   context.subscriptions.push({ dispose: () => clearInterval(heartbeat) });
   // globalState has no change event: pick up entries synced from other computers or saved in other windows.
-  syncVocabulary();
   const vocabularyTimer = setInterval(syncVocabulary, 30000);
   context.subscriptions.push({ dispose: () => clearInterval(vocabularyTimer) },
     vscode.window.onDidChangeWindowState(state => {
@@ -1979,7 +2024,7 @@ async function activate(context) {
       let key = '';
       try {
         provider = resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: 'any' });
-        key = await context.secrets.get(secretKey(id)) || '';
+        key = await readSecret(secretKey(id));
         const models = await listProviderModels({ provider, apiKey: key, signal: AbortSignal.timeout(15000) });
         return Object.assign(current, { models, error: '' , promise: undefined });
       } catch (error) {
@@ -1989,44 +2034,15 @@ async function activate(context) {
     providerModelCache.set(id, current);
     return current.promise;
   }
-  // Everything the sidebar renders. Values come from settings, so the panel and the Settings UI stay in sync.
-  async function panelState() {
-    const providerId = aiProvider();
+  let panelStateCache;
+  function buildPanelState({
+    providerId = aiProvider(), providerKey = '', hasMyMemoryEmail = false,
+    vscodeModels = [], modelAuthorized = true, vocabularyRecent = [], vocabularyCount = 0,
+    hasKey = !!providerKey, keyHint = providerKey ? `\u2022\u2022\u2022\u2022${providerKey.slice(-4)}` : ''
+  } = {}) {
     const preset = PROVIDERS[providerId];
-    const providerKey = preset ? await context.secrets.get(secretKey(providerId)) || '' : '';
-    if (preset && translationEngine() === 'ai' && (providerKey || preset.keyOptional)) loadProviderModels(providerId).catch(logNote);
     const providerModels = providerModelCache.get(providerId) || { models: [], error: '' };
     const modelId = configuredModelId();
-    if (translationEngine() === 'online' && onlineProvider() === 'aihorde' && !hordeModels.models.length && !hordeModels.error) {
-      loadHordeModels();
-    }
-    let vscodeModels = [];
-    let modelAuthorized = true;
-    if (translationEngine() === 'ai' && providerId === 'vscode') {
-      try {
-        const advice = modelAdvice();
-        const describe = (model, extra = {}) => ({
-          id: model.id, name: model.name, detail: `${model.vendor} · ${model.family}`,
-          recommended: advice.has(model.id) && modelTimings.get(model.id)?.status !== 'failed', timing: modelTimings.get(model.id) ?? null, ...extra
-        });
-        const visible = await visibleModels();
-        vscodeModels = visible.map(model => describe(model));
-        // A model chosen earlier and hidden since stays listed so the selection does not silently change.
-        if (modelId && !visible.some(model => model.id === modelId)) {
-          const chosen = await selectableModel(modelId);
-          vscodeModels.push(chosen ? describe(chosen, { hidden: true }) : { id: modelId, name: modelId, detail: '', missing: true, timing: null });
-        }
-        if (modelId) {
-          const chosen = await selectableModel(modelId);
-          modelAuthorized = !chosen || context.languageModelAccessInformation.canSendRequest(chosen) === true;
-        }
-      } catch (error) { logNote(error); }
-    }
-    // Enough for the sidebar's expandable list; the full list opens in an editor.
-    const recent = vocabulary.list().slice(0, 100).map(entry => ({
-      text: entry.text.slice(0, 80), phonetic: (entry.phonetic || '').slice(0, 40),
-      translation: (entry.translation || '').replace(/\s+/g, ' ').slice(0, 120)
-    }));
     return {
       version, uiLanguage: uiLanguage(), newUser: !upgradedFromZero, staleBridge: staleOwner,
       problemBadgeEnabled: problemBadgeEnabled(),
@@ -2053,7 +2069,7 @@ async function activate(context) {
       onlineModelId: onlineModel(),
       onlineModels: hordeModels.models,
       onlineModelsError: hordeModels.error,
-      hasMyMemoryEmail: !!await context.secrets.get(myMemoryEmailSecret),
+      hasMyMemoryEmail,
       onlineSourceLanguage: config().get('online.sourceLanguage', 'auto'),
       onlineAuthorized: onlineAuthorized(onlineProvider()),
       provider: providerId,
@@ -2063,15 +2079,79 @@ async function activate(context) {
       apiModel: config().get('ai.apiModel', ''), baseUrl: config().get('ai.baseUrl', ''),
       apiModels: providerModels.models || [], apiModelsError: providerModels.error || '',
       providerDefaults: preset ? { model: preset.model, baseUrl: preset.baseUrl, keyUrl: preset.keyUrl || '', keyOptional: !!preset.keyOptional } : null,
-      hasKey: !!providerKey, keyHint: providerKey ? `\u2022\u2022\u2022\u2022${providerKey.slice(-4)}` : '',
+      hasKey, keyHint,
       dictionary: { ...dictionaryState, path: config().get('dictionary.path', ''), owner: !!server },
       germanDictionary: { ...germanState, enabled: config().get('dictionary.german', true) },
       surfaces: runtimeSettings().surfaces,
       shortcuts: runtimeSettings().shortcuts,
       markdownPreviewDefault: markdownPreviewIsDefault(),
       dot: { ...dotStyle(), iconName: context.globalState.get('dotIcon')?.name || '' },
-      vocabularyCount: vocabulary.list().length, vocabularyRecent: recent
+      vocabularyCount, vocabularyRecent
     };
+  }
+  // Synchronous data is enough to paint a useful first frame. Slow/remote values are filled by panelState() next.
+  const initialPanelState = () => {
+    const providerId = aiProvider();
+    const cached = panelStateCache?.provider === providerId ? panelStateCache : undefined;
+    const providerSecret = secretKey(providerId);
+    const providerKey = secretCache.get(providerSecret) || '';
+    const keyKnown = secretCache.has(providerSecret);
+    const emailKnown = secretCache.has(myMemoryEmailSecret);
+    return buildPanelState({
+      providerId, providerKey,
+      hasKey: keyKnown ? !!providerKey : cached?.hasKey,
+      keyHint: providerKey ? undefined : cached?.keyHint,
+      hasMyMemoryEmail: emailKnown ? !!secretCache.get(myMemoryEmailSecret) : cached?.hasMyMemoryEmail || false,
+      vscodeModels: cached?.vscodeModels, modelAuthorized: cached?.modelAuthorized,
+      vocabularyRecent: cached?.vocabularyRecent, vocabularyCount: cached?.vocabularyCount
+    });
+  };
+  // Everything the sidebar renders. Values come from settings, so the panel and the Settings UI stay in sync.
+  async function panelState() {
+    const providerId = aiProvider();
+    const preset = PROVIDERS[providerId];
+    const providerKeyPromise = preset ? readSecret(secretKey(providerId)) : Promise.resolve('');
+    const myMemoryEmailPromise = readSecret(myMemoryEmailSecret);
+    const modelId = configuredModelId();
+    const vscodeModelState = (async () => {
+      if (translationEngine() !== 'ai' || providerId !== 'vscode') return { vscodeModels: [], modelAuthorized: true };
+      try {
+        const advice = modelAdvice();
+        const describe = (model, extra = {}) => ({
+          id: model.id, name: model.name, detail: `${model.vendor} · ${model.family}`,
+          recommended: advice.has(model.id) && modelTimings.get(model.id)?.status !== 'failed', timing: modelTimings.get(model.id) ?? null, ...extra
+        });
+        const visible = await visibleModels();
+        const vscodeModels = visible.map(model => describe(model));
+        // A model chosen earlier and hidden since stays listed so the selection does not silently change.
+        const chosen = modelId ? visible.find(model => model.id === modelId) || await selectableModel(modelId) : undefined;
+        if (modelId && !visible.some(model => model.id === modelId)) {
+          vscodeModels.push(chosen ? describe(chosen, { hidden: true }) : { id: modelId, name: modelId, detail: '', missing: true, timing: null });
+        }
+        return { vscodeModels, modelAuthorized: !modelId || !chosen || context.languageModelAccessInformation.canSendRequest(chosen) === true };
+      } catch (error) {
+        logNote(error);
+        return { vscodeModels: [], modelAuthorized: true };
+      }
+    })();
+    const [providerKey, hasMyMemoryEmail, modelState] = await Promise.all([
+      providerKeyPromise, myMemoryEmailPromise, vscodeModelState
+    ]);
+    if (preset && translationEngine() === 'ai' && (providerKey || preset.keyOptional)) loadProviderModels(providerId).catch(logNote);
+    if (translationEngine() === 'online' && onlineProvider() === 'aihorde' && !hordeModels.models.length && !hordeModels.error) {
+      loadHordeModels();
+    }
+    const entries = vocabulary.list();
+    // Enough for the sidebar's expandable list; the full list opens in an editor.
+    const vocabularyRecent = entries.slice(0, 100).map(entry => ({
+      text: entry.text.slice(0, 80), phonetic: (entry.phonetic || '').slice(0, 40),
+      translation: (entry.translation || '').replace(/\s+/g, ' ').slice(0, 120)
+    }));
+    return panelStateCache = buildPanelState({
+      providerId, providerKey, hasMyMemoryEmail: !!hasMyMemoryEmail,
+      vscodeModels: modelState.vscodeModels, modelAuthorized: modelState.modelAuthorized,
+      vocabularyRecent, vocabularyCount: entries.length
+    });
   }
   // Sidebar speed test: progress and results reach the panel through its state, so they survive the view being hidden.
   let benchmark = null;
@@ -2087,9 +2167,10 @@ async function activate(context) {
       panel.refresh();
     }
   }
-  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|notifications\.releaseNotes|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape))$/;
+  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|notifications\.releaseNotes|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape|hoverThreshold))$/;
   panel = new SettingsPanel(context, {
     state: panelState,
+    initialState: initialPanelState,
     onMessage: () => prompts.dismiss('sidebar'),
     visibilityChanged: visible => { if (!visible) prompts.dismiss('panel-hidden'); },
     update: async (key, value) => {
@@ -2135,12 +2216,14 @@ async function activate(context) {
       const value = String(key || '').trim();
       if (!value) return;
       await context.secrets.store(secretKey(id), value);
+      secretCache.set(secretKey(id), value);
       providerModelCache.delete(id);
       panel?.refresh();
     },
     clearKey: async id => {
       if (!Object.hasOwn(PROVIDERS, id)) throw new Error(`Unknown AI provider: ${id}`);
       await context.secrets.delete(secretKey(id));
+      secretCache.set(secretKey(id), '');
       providerModelCache.delete(id);
       panel?.refresh();
     },
@@ -2177,7 +2260,7 @@ async function activate(context) {
     checkFeedbackRequest();
   }
   context.subscriptions.push(
-    vscode.window.registerWebviewViewProvider(SettingsPanel.viewType, panel),
+    vscode.window.registerWebviewViewProvider(SettingsPanel.viewType, panel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration(SECTION)) return;
       if (['translation.engine', 'ai.provider', 'online.provider'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) prompts.dismiss('settings-changed');
@@ -2188,7 +2271,7 @@ async function activate(context) {
       if (['ai.provider', 'ai.modelId', 'translation.engine'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) scheduleDefaultModel();
       panel.refresh();
     }),
-    context.secrets.onDidChange(() => panel.refresh()),
+    context.secrets.onDidChange(event => { secretCache.delete(event.key); panel.refresh(); }),
     context.languageModelAccessInformation.onDidChange(() => panel.refresh()),
     vscode.lm.onDidChangeChatModels(() => { hiddenCache.at = 0; panel.refresh(); scheduleDefaultModel(); }),
     vscode.window.onDidChangeActiveTextEditor(editor => offerMarkdownPreview(editor).catch(logError)),
@@ -2197,10 +2280,11 @@ async function activate(context) {
     })
   );
   scheduleDefaultModel(3000);
-  // Not awaited: integration can wait on a lock, a consent dialog, UAC or a notification, and VS Code does not
-  // resolve this extension's views (the sidebar) until activate() returns.
-  startup().catch(logError);
+  // Not awaited or run in this activation turn: integration can wait on a lock, a consent dialog, UAC or a
+  // notification, and VS Code cannot resolve this extension's views until activate() returns.
+  setTimeout(() => startup().catch(logError), 0);
   async function startup() {
+    syncVocabulary();
     try {
       for (const root of pruneStaleStates(stateFolder)) output.appendLine(`Removed backups of a VS Code version that is no longer installed: ${root}`);
     } catch (error) { logError(error); }
