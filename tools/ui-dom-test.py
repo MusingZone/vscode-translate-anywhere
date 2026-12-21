@@ -170,6 +170,24 @@ def chat_test(browser, handle, ui, status):
     page.evaluate("optionClicks = 0; optionNode.setAttribute('aria-selected', 'false'); window.dispatchEvent(new Event('focus'))")
     page.wait_for_timeout(150)
     out["real_option_drag"] = "ok"
+    # A multi-click selects a whole paragraph but the dot stays beside the pointer, not at the paragraph's end.
+    box = page.locator("#c1").bounding_box()
+    click = (box["x"] + 24, box["y"] + box["height"] / 2)
+    for count in range(1, 4):
+        page.mouse.click(*click, click_count=count)
+        page.wait_for_timeout(90)
+    page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+    assert page.evaluate("getSelection().toString().trim()") == "The assistant answer paragraph explains the change in detail."
+    expected = page.evaluate("""y => {
+      const line = [...getSelection().getRangeAt(0).getClientRects()]
+        .filter(r => y >= r.top - 2 && y <= r.bottom + 2);
+      const right = Math.max(...line.map(r => r.right)), bottom = Math.max(...line.map(r => r.bottom));
+      return { x: right + 3, y: bottom + 1 };
+    }""", click[1])
+    dot_box = page.locator(".imt-dot").bounding_box()
+    assert abs(dot_box["x"] - expected["x"]) < 2 and abs(dot_box["y"] - expected["y"]) < 2, (expected, dot_box)
+    page.keyboard.press("Escape")
+    page.evaluate("getSelection().removeAllRanges()")
     # Selection -> dot -> panel -> star, panel and selection survive the click.
     page.evaluate("""(() => { const t = document.getElementById('c1').firstChild; const r = document.createRange();
       r.setStart(t, 4); r.setEnd(t, 13); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()""")
@@ -3421,6 +3439,52 @@ def main():
         assert geo["lines"] >= 2, geo
         assert abs(geo["dot"][0] - (geo["last"][0] + 3)) < 2 and abs(geo["dot"][1] - (geo["last"][1] + 1)) < 2, geo
         results["dot_at_last_char"] = geo
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        # 6a. Triple-click selects a whole wrapped paragraph, but the dot stays beside the clicked line rather
+        #     than jumping to the paragraph's final short line. This is a real click stream, not a synthetic range.
+        paragraph = page.locator("#long")
+        paragraph.scroll_into_view_if_needed()
+        box = paragraph.bounding_box()
+        click = (box["x"] + 72, box["y"] + 8)
+        for count in range(1, 4):
+            page.mouse.click(*click, click_count=count)
+            page.wait_for_timeout(90)
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        assert page.evaluate("getSelection().toString().trim()").startswith("Multi line selection should")
+        expected = page.evaluate("""y => {
+          const line = [...getSelection().getRangeAt(0).getClientRects()]
+            .filter(r => y >= r.top - 2 && y <= r.bottom + 2);
+          const right = Math.max(...line.map(r => r.right)), bottom = Math.max(...line.map(r => r.bottom));
+          return { x: right + 3, y: bottom + 1 };
+        }""", click[1])
+        dot_box = page.locator(".imt-dot").bounding_box()
+        assert abs(dot_box["x"] - expected["x"]) < 2 and abs(dot_box["y"] - expected["y"]) < 2, (expected, dot_box)
+        final_bottom = page.evaluate("Math.max(...[...getSelection().getRangeAt(0).getClientRects()].map(r => r.bottom))")
+        assert dot_box["y"] < final_bottom - 5, "triple-click dot jumped to the final line"
+        page.keyboard.press("Escape")
+        page.evaluate("getSelection().removeAllRanges()")
+        # Triple-clicking near the right edge makes the dot's prospective hit box overlap the next click.
+        # The second click must defer the dot so the third click still reaches the paragraph.
+        page.evaluate("""() => {
+          const p = document.getElementById('long'), t = p.firstChild, r = document.createRange();
+          r.setStart(t, 0); r.setEnd(t, t.length);
+          const first = [...r.getClientRects()][0];
+          window.edgeClick = { x: first.right - 2, y: first.top + first.height / 2 };
+        }""")
+        edge = page.evaluate("window.edgeClick")
+        for count in range(1, 4):
+            page.mouse.click(edge["x"], edge["y"], click_count=count)
+            page.wait_for_timeout(90)
+        page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+        assert page.evaluate("getSelection().toString().trim()").startswith("Multi line selection should")
+        expected_edge = page.evaluate("""() => {
+          const r = getSelection().getRangeAt(0), y = window.edgeClick.y;
+          const line = [...r.getClientRects()].filter(q => y >= q.top - 2 && y <= q.bottom + 2);
+          return { x: Math.max(...line.map(q => q.right)) + 3, y: Math.max(...line.map(q => q.bottom)) + 1 };
+        }""")
+        edge_dot = page.locator(".imt-dot").bounding_box()
+        assert abs(edge_dot["x"] - expected_edge["x"]) < 2 and abs(edge_dot["y"] - expected_edge["y"]) < 2, (expected_edge, edge_dot)
         page.keyboard.press("Escape")
         page.evaluate("getSelection().removeAllRanges()")
         # 6b. Real mouse drags (forward and backward): no dot while the button is held. Suppress the

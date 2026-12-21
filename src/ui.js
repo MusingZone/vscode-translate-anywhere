@@ -698,6 +698,8 @@ function immersiveUI(config, transport, host) {
     let selectedStart = null;
     let revision = 0;
     let pointerDownInPanel = false;
+    let multiClick;
+    let multiClickDotTimer = 0;
     // While the user is still drag-selecting, the dot stays hidden (it would otherwise chase the mouse and
     // open the panel mid-drag). After release, hover depends on a real pointer move, not on Chromium emitting
     // pointerenter when the hidden element becomes visible. This also keeps keyboard selections quiet until
@@ -751,6 +753,8 @@ function immersiveUI(config, transport, host) {
     };
     const hide = () => {
       revision++;
+      clearTimeout(multiClickDotTimer);
+      multiClickDotTimer = 0;
       selected = '';
       haveTranslation = false;
       consent.hidden = true;
@@ -765,8 +769,8 @@ function immersiveUI(config, transport, host) {
       if (!element || element.closest(`.imt-panel,.imt-dot,${EDITABLE}`)) return false;
       return !!regionOf(element);
     }
-    // Anchor the dot at the last selected character (or the first one for a backward drag), i.e. where the
-    // mouse was released, instead of the right edge of the whole selection's bounding box.
+    // Anchor drag selections at a real character at the selection edge, instead of the right/bottom edge of
+    // a multi-line bounding box. Double/triple click selections are anchored near the click below.
     function edgePoint(selection, range) {
       const backward = selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset &&
         !(selection.anchorNode === range.startContainer && selection.anchorOffset === range.startOffset);
@@ -804,6 +808,19 @@ function immersiveUI(config, transport, host) {
       const r = range.getBoundingClientRect();
       return { x: r.right + 3, y: r.bottom + 1 };
     }
+    function multiClickPoint(range, x, y) {
+      const rects = [...range.getClientRects()].filter(rect => rect.width || rect.height);
+      if (!rects.length) return null;
+      const onClickedLine = rects.filter(rect => y >= rect.top - 2 && y <= rect.bottom + 2);
+      const candidates = onClickedLine.length ? onClickedLine : [...rects].sort((a, b) =>
+        Math.abs((a.top + a.bottom) / 2 - y) - Math.abs((b.top + b.bottom) / 2 - y));
+      const nearestTop = onClickedLine.length ? candidates[0].top :
+        candidates[0].top;
+      const line = candidates.filter(rect => Math.abs(rect.top - nearestTop) <= 2);
+      const right = Math.max(...line.map(rect => rect.right));
+      const bottom = Math.max(...line.map(rect => rect.bottom));
+      return { x: right + 3, y: bottom + 1 };
+    }
     function selectedRange() {
       const selection = win.getSelection();
       if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
@@ -812,8 +829,9 @@ function immersiveUI(config, transport, host) {
       const end = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
       const text = selection.toString().trim();
       if (!eligible(start) || !eligible(end) || !text || text.length > 1200 || inTarget(text)) return null;
-      if (regionOf(start).root !== regionOf(end).root) return null;
-      return { text, point: edgePoint(selection, range), start };
+      const regionRoot = regionOf(start).root;
+      if (regionRoot !== regionOf(end).root) return null;
+      return { text, point: edgePoint(selection, range), start, range, regionRoot };
     }
     function position(element, x, y) {
       element.hidden = false;
@@ -866,7 +884,7 @@ function immersiveUI(config, transport, host) {
       // Once the panel is open, keep it until Esc / Close / a click elsewhere: Chat may collapse the
       // selection when focus moves, which must not dismiss the panel the user is interacting with.
       if (!value) return panel.hidden ? hide() : undefined;
-      if (value.text === selected && !dot.hidden) return;
+      if (value.text === selected && (!dot.hidden || multiClickDotTimer)) return;
       hide();
       applyLabels();
       selected = value.text;
@@ -902,9 +920,25 @@ function immersiveUI(config, transport, host) {
       lookupRetried = false;
       lookupPromise = lookupRequest();
       lookupPromise.catch(error => console.error('[Translate Anywhere] Dictionary request failed:', error.message));
-      position(dot, value.point.x, value.point.y);
-      hoverOriginX = mouseX;
-      hoverOriginY = mouseY;
+      const clickedNearby = multiClick && Date.now() - multiClick.at < 1000 &&
+        multiClick.root === value.regionRoot;
+      const click = clickedNearby ? multiClick : undefined;
+      const point = click ? multiClickPoint(value.range, click.x, click.y) || value.point : value.point;
+      multiClick = undefined;
+      const size = dot.getBoundingClientRect().width || settings.dot?.size || 7.2;
+      const wouldCaptureNextClick = click?.count === 2 &&
+        click.x >= point.x - 6 && click.x <= point.x + size + 6 &&
+        click.y >= point.y - 6 && click.y <= point.y + size + 6;
+      const atRevision = revision;
+      const showDot = () => {
+        if (atRevision !== revision || !runtimeIsActive() || disabled || dragging || !panel.hidden) return;
+        multiClickDotTimer = 0;
+        position(dot, point.x, point.y);
+        hoverOriginX = mouseX;
+        hoverOriginY = mouseY;
+      };
+      if (wouldCaptureNextClick) multiClickDotTimer = later(showDot, 550);
+      else showDot();
     }
     async function show() {
       if (!selected || disabled) return;
@@ -993,6 +1027,9 @@ function immersiveUI(config, transport, host) {
       mouseY = event.clientY;
       if (event.button === 0 && event.target !== dot && !panel.contains(event.target)) {
         dragging = true;
+        clearTimeout(multiClickDotTimer);
+        multiClickDotTimer = 0;
+        multiClick = undefined;
         dot.hidden = true;
       }
     };
@@ -1018,8 +1055,15 @@ function immersiveUI(config, transport, host) {
     listen(win, 'click', event => {
       const press = textPress;
       textPress = null;
+      const clicked = elementAt(event.target);
+      if (event.isTrusted && event.detail >= 2 && event.button === 0 && eligible(clicked)) {
+        const region = regionOf(clicked);
+        multiClick = {
+          at: Date.now(), count: event.detail, x: event.clientX, y: event.clientY, root: region.root
+        };
+      }
       if (!press || !event.detail || !surfaceOn(press.region.key)) return;
-      const target = elementAt(event.target);
+      const target = clicked;
       if (target && press.nonExpandable?.contains(target)) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -1058,6 +1102,9 @@ function immersiveUI(config, transport, host) {
     });
     listen(doc, 'selectionchange', () => later(select, 20));
     listen(doc, 'keydown', event => {
+      clearTimeout(multiClickDotTimer);
+      multiClickDotTimer = 0;
+      multiClick = undefined;
       if (event.key === 'Escape') hide();
     });
     listen(doc, 'pointerdown', event => {

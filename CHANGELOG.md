@@ -5,7 +5,7 @@ All notable changes to this extension are documented here. The format follows [K
 ## [1.2.0] - 2026-12-21
 
 ### Fixed
-- Hovering the red dot now opens the translation after a left-to-right selection. Hover handling no longer depends on Chromium emitting `pointerenter`; a configurable 3 px movement threshold avoids tiny jitter without requiring the pointer to leave and re-enter the dot.
+- Hovering the red dot now opens the translation after a left-to-right selection. Hover handling no longer depends on Chromium emitting `pointerenter`; a configurable 3 px movement threshold avoids tiny jitter without requiring the pointer to leave and re-enter the dot. Double/triple-click selections keep the dot at the end of the clicked visual line, instead of jumping to the paragraph's final line or sitting over text in the middle.
 
 ### Changed
 - The sidebar opens faster: it keeps its page while hidden, activates directly when its view is opened, renders the correct interface language and a cached state on the first load, lazy-loads model analysis, refreshes expensive state in parallel and serializes overlapping refreshes.

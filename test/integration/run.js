@@ -110,7 +110,9 @@ async function main() {
   const elevated = path.join(temp, 'elevated');
   fs.mkdirSync(elevated);
   fs.writeFileSync(path.join(elevated, 'bridge-token'), 'integration');
-  assert.deepEqual(maintenance(appRoot, executable, elevated, 'apply'), { ok: true, changed: true, mainChanged: false });
+  assert.deepEqual(maintenance(appRoot, executable, elevated, 'apply'), {
+    ok: true, changed: true, mainChanged: false, hadPatch: false, rendererChanged: false
+  });
   assert.equal(sha(files.product), pristine.product, 'product.json must remain pristine after elevated apply');
   assert.deepEqual(maintenance(appRoot, executable, elevated, 'restore'), { ok: true, changed: true, mainChanged: false });
   assertPristine();
@@ -118,7 +120,9 @@ async function main() {
     const rootState = path.join(temp, 'root-state');
     fs.mkdirSync(rootState);
     fs.writeFileSync(path.join(rootState, 'bridge-token'), 'integration');
-    assert.deepEqual(maintenance(appRoot, executable, rootState, 'apply', { sudo: true }), { ok: true, changed: true, mainChanged: false });
+    assert.deepEqual(maintenance(appRoot, executable, rootState, 'apply', { sudo: true }), {
+      ok: true, changed: true, mainChanged: false, hadPatch: false, rendererChanged: false
+    });
     assert.equal(sha(files.product), pristine.product, 'product.json must remain pristine after root apply');
     for (const name of fs.readdirSync(rootState)) {
       assert.equal(fs.statSync(path.join(rootState, name)).uid, process.getuid(), `${name} left owned by root`);
