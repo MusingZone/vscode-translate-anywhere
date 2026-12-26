@@ -109,7 +109,7 @@ With several VS Code windows open, translation keeps working when one window clo
 
 - Set up everything inline in the sidebar: save or clear a password-style API key, show/hide it while editing, and see only a last-four masked hint after saving. Enter also saves. Keys are cleared from the webview immediately and remain only in VS Code's encrypted [Secret Storage](https://code.visualstudio.com/api/references/vscode-api#SecretStorage).
 - Each provider remembers its own model and base URL. Switching providers restores those values; **Reset to default** removes an override.
-- The sidebar fetches the provider's model catalog automatically at most once per provider per session (and on **Refresh**); you may still type any model ID. **Test connection** translates a tiny sample with a 15-second timeout and reports key, URL/model or network errors without echoing the key.
+- The sidebar fetches each provider's model catalog once per session and again on **Refresh**. You can also type a model ID. **Test connection** translates the same sample as **Authorize AI Model** using the normal translation token limit and a 30-second timeout. If the model reaches its token limit before returning any translation, the sidebar explains what happened without displaying your key.
 - **Codex, Claude Code and other agent extensions cannot be selected here** unless they register a VS Code `vscode.lm` chat-language-model provider. Agent/chat-session registrations are not callable language-model providers. Direct HTTP keys and models exposed through `vscode.lm` (for example GitHub Copilot or an LM-provider extension) work.
 
 </details>

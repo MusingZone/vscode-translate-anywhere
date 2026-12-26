@@ -220,6 +220,7 @@ async function translateWithProvider({ provider, apiKey = '', text, mode = 'sele
   const response = await fetchImpl(url, { method: 'POST', headers: headersFor(provider, apiKey), body: JSON.stringify(body), signal });
   if (!response.ok) throw await failure(provider, response);
   let translation = '';
+  let outputLimitReached = false;
   const add = fragment => {
     if (!fragment) return;
     translation += fragment;
@@ -229,6 +230,7 @@ async function translateWithProvider({ provider, apiKey = '', text, mode = 'sele
   if (!(response.headers.get('content-type') || '').includes('event-stream')) {
     // Some OpenAI-compatible servers ignore "stream" and answer with a single JSON document.
     const data = await response.json();
+    outputLimitReached = anthropic ? data.stop_reason === 'max_tokens' : data.choices?.[0]?.finish_reason === 'length';
     add(anthropic ? data.content?.map(part => part.text || '').join('') : data.choices?.[0]?.message?.content);
   } else {
     for await (const payload of sseData(response.body)) {
@@ -236,12 +238,19 @@ async function translateWithProvider({ provider, apiKey = '', text, mode = 'sele
       let event;
       try { event = JSON.parse(payload); } catch { continue; }
       if (event.error) throw new Error(`${provider.label}: ${event.error.message || JSON.stringify(event.error)}`);
+      // Usage or message_stop events can follow the chunk with the stop reason.
+      outputLimitReached ||= anthropic ? event.delta?.stop_reason === 'max_tokens' : event.choices?.[0]?.finish_reason === 'length';
       add(anthropic
         ? (event.type === 'content_block_delta' ? event.delta?.text : '')
         : event.choices?.[0]?.delta?.content);
     }
   }
-  if (!translation.trim()) throw new Error(`${provider.label} returned no translation.`);
+  if (!translation.trim()) {
+    if (outputLimitReached) {
+      throw Object.assign(new Error(`${provider.label} reached its token limit before returning a translation.`), { code: 'OUTPUT_LIMIT' });
+    }
+    throw Object.assign(new Error(`${provider.label} returned no translation.`), { code: 'EMPTY_TRANSLATION' });
+  }
   return translation.trim();
 }
 

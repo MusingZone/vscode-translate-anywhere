@@ -655,6 +655,12 @@ async function activate(context) {
     }
   }
   function providerError(error, key, provider) {
+    if (error?.code === 'OUTPUT_LIMIT') return L('The model reached its token limit before returning a translation.',
+      '模型在生成译文前已达到 Token 上限。', 'Das Modell hat vor der Ausgabe einer Übersetzung das Token-Limit erreicht.');
+    if (error?.code === 'EMPTY_TRANSLATION') return L('The model returned no translation.',
+      '模型未返回译文。', 'Das Modell hat keine Übersetzung geliefert.');
+    if (error?.name === 'TimeoutError') return L('The request timed out. Try again.',
+      '请求超时，请重试。', 'Zeitüberschreitung der Anfrage. Bitte erneut versuchen.');
     let message = errorText(error);
     if (key) message = message.split(key).join('[redacted]');
     if (error?.status === 401 || error?.status === 403) return L('Key rejected', 'Key \u88ab\u62d2\u7edd', 'Schl\u00fcssel abgelehnt');
