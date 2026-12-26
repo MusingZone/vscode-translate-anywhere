@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const { Dictionary } = require('../src/dictionary');
 const { createBridge, allowedOrigin } = require('../src/bridge');
-const { patchSources, applyPatch, restorePatch, inspectInstallation, pathsFor, withPatchLock, patchConfig, patchedAfter, pruneStaleStates } = require('../src/patcher');
+const { patchSources, applyPatch, restorePatch, inspectInstallation, pathsFor, withPatchLock, patchConfig, patchedAfter, pruneStaleStates, withoutOurPatch } = require('../src/patcher');
 const ui = require('../src/ui');
 const { Vocabulary, mergeVocabulary } = require('../src/vocabulary');
 const { installBrowserRelay } = require('../src/browser-relay');
@@ -509,6 +509,24 @@ test('patches keep CSP checks and verify exact inline hash', () => {
     /integrity-check layout/);
   assert.throws(() => patchSources({ ...fixture(), webview: '<html></html>' }, ui.toString(), {}), /Unsupported/);
   assert.throws(() => patchSources({ ...fixture(), html: '<html></html>' }, ui.toString(), {}), /CSP/);
+});
+
+test('integrity patch supports formatted and nullish-coalescing bundle layouts', () => {
+  const originals = fixture();
+  originals.bundle = originals.bundle.replace(
+    'async _isPure(){let o=this.productService.checksums||{};}',
+    'async _isPure() { const checksums = this.productService.checksums ?? {}; }'
+  );
+  originals.product = originals.product.replace(
+    vscodeChecksum(fixture().bundle), vscodeChecksum(originals.bundle));
+  const patched = patchSources(originals, ui.toString(), {
+    endpoint: 'http://127.0.0.1:17865', token: 'test'
+  });
+  assert.ok(patched.bundle.includes(
+    'const checksums = (await globalThis.__imtFreshChecksums?.())??this.productService.checksums ?? {};'
+  ));
+  assert.equal(patched.product, originals.product);
+  assert.equal(withoutOurPatch('bundle', patched.bundle, 'http://127.0.0.1:17865'), originals.bundle);
 });
 
 test('only the self-contained Translate Anywhere webview starts in worker-free mode', async () => {
