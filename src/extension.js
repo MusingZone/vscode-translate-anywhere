@@ -662,13 +662,19 @@ async function activate(context) {
     if (/fetch failed|network|ECONN|ENOTFOUND|ETIMEDOUT/i.test(message)) return L(`Cannot reach ${new URL(provider.baseUrl).host}`, `\u65e0\u6cd5\u8fde\u63a5 ${new URL(provider.baseUrl).host}`, `Keine Verbindung zu ${new URL(provider.baseUrl).host}`);
     return L('Connection test failed', '\u8fde\u63a5\u6d4b\u8bd5\u5931\u8d25', 'Verbindungstest fehlgeschlagen');
   }
+  function probeProvider(provider, apiKey) {
+    // Reasoning can consume the output budget before the first word of even a short translation.
+    return translateWithProvider({
+      provider, apiKey, text: 'Hello, world', language: LANGUAGES[targetLanguage()],
+      signal: AbortSignal.timeout(30000)
+    });
+  }
   async function testProviderConnection(id = aiProvider()) {
     const provider = resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: config().get('ai.apiModel', '') });
     const key = await context.secrets.get(secretKey(id)) || '';
     const started = Date.now();
     try {
-      await translateWithProvider({ provider, apiKey: key, text: 'Hello', language: LANGUAGES[targetLanguage()],
-        signal: AbortSignal.timeout(15000), maxTokens: 24 });
+      await probeProvider(provider, key);
       return { ok: true, elapsed: Date.now() - started, model: provider.model };
     } catch (error) {
       return { ok: false, elapsed: Date.now() - started, model: provider.model, error: providerError(error, key, provider) };
@@ -683,10 +689,7 @@ async function activate(context) {
       const sample = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: L(`Testing ${provider.label} (${provider.model})…`, `正在测试 ${provider.label}（${provider.model}）…`,
           `${provider.label} (${provider.model}) wird getestet…`) },
-        () => translateWithProvider({
-          provider, apiKey, text: 'Hello, world', language: LANGUAGES[targetLanguage()],
-          signal: AbortSignal.timeout(30000)
-        })
+        () => probeProvider(provider, apiKey)
       );
       await vscode.window.showInformationMessage(L(`AI translation is ready: ${provider.label} ${provider.model} (${((Date.now() - started) / 1000).toFixed(1)}s) → ${sample}`,
         `AI 翻译可用：${provider.label} ${provider.model}（${((Date.now() - started) / 1000).toFixed(1)} 秒）→ ${sample}`,
