@@ -12,6 +12,7 @@ function installRuntimeStub(config, embeddedRuntime, swapRelay) {
   const nonce = () => hex(crypto.getRandomValues(new Uint8Array(16)));
   const endpoints = [...new Set(config.endpoints || (config.endpoint ? [config.endpoint] : []))].map(value => value.replace(/\/$/, ''));
   let activeEndpoint = config.endpoint || endpoints[0];
+  let activeConfig = { ...config };
   let current;
   let activeHash = config.embeddedHash || '';
   let disposed = false;
@@ -59,19 +60,21 @@ function installRuntimeStub(config, embeddedRuntime, swapRelay) {
       active: () => !disposed && root[key] === api
     };
   }
-  async function start(next) {
+  async function start(next, nextConfig = activeConfig) {
     const previous = current;
     try { previous?.dispose?.(); } catch {}
     const startHost = host();
+    const startedConfig = { ...nextConfig, endpoint: activeEndpoint, endpoints };
     try {
-      const result = await next.start?.({ ...config, endpoint: activeEndpoint, endpoints }, startHost);
-      current = { module: next, dispose() { result?.dispose?.(); startHost.dispose(); } };
+      const result = await next.start?.(startedConfig, startHost);
+      activeConfig = startedConfig;
+      current = { module: next, config: startedConfig, dispose() { result?.dispose?.(); startHost.dispose(); } };
     } catch (error) {
       startHost.dispose();
       current = undefined;
       if (root.__immersiveTranslateInstalled) delete root.__immersiveTranslateInstalled;
       if (previous?.module) {
-        try { await start(previous.module); } catch {}
+        try { await start(previous.module, previous.config); } catch {}
       }
       throw error;
     }
@@ -94,8 +97,14 @@ function installRuntimeStub(config, embeddedRuntime, swapRelay) {
     const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
     try {
       const module = await import(url);
-      await start(module);
-      swapRelay?.(module.runtime);
+      const nextConfig = {
+        ...activeConfig,
+        ...(typeof meta.version === 'string' ? { version: meta.version } : {}),
+        ...(typeof meta.runtimeHash === 'string' ? { runtimeHash: meta.runtimeHash } : { runtimeHash: meta.hash }),
+        ...(typeof meta.uiHash === 'string' ? { uiHash: meta.uiHash } : {})
+      };
+      await start(module, nextConfig);
+      swapRelay?.(module.runtime, activeConfig);
       activeHash = meta.hash;
       hotSwap = true;
       runtimeError = '';
@@ -141,7 +150,7 @@ function installRuntimeStub(config, embeddedRuntime, swapRelay) {
   }
   timer = setInterval(schedule, 60000);
   const api = {
-    config,
+    get config() { return activeConfig; },
     get endpoint() { return activeEndpoint; },
     get hotSwap() { return hotSwap; },
     get error() { return runtimeError; },

@@ -237,7 +237,10 @@ function patchWindow(window, originals, block, config) {
 
 function patchSources(originals, runtime, config) {
   const relay = `;(${installBrowserRelay.toString()})(globalThis,${JSON.stringify(config)},(${runtime}));`;
-  const swapRelay = `runtime => { globalThis.__imtDisposeBrowserRelay?.(); (${installBrowserRelay.toString()})(globalThis,${JSON.stringify(config)},runtime); }`;
+  const swapRelay = `(runtime,nextConfig=${JSON.stringify(config)}) => {` +
+    ` globalThis.__imtDisposeBrowserRelay?.();` +
+    ` (${installBrowserRelay.toString()})(globalThis,nextConfig,runtime);` +
+    ` }`;
   const block = `${BEGIN}\n;(${installRuntimeStub.toString()})(${JSON.stringify(config)},(${runtime}),${swapRelay});\n${relay}\n${END}`;
   const patched = patchWindow(WINDOWS.workbench, originals, block, config);
   if (originals.sessionsBundle !== undefined && originals.sessionsHtml !== undefined) {

@@ -53,6 +53,8 @@ test('integrated browser patch stays out of Electron main and the BrowserView pr
   assert.equal(patched.browserPreload, originals.browserPreload);
   assert.match(patched.bundle, /__imtBrowserServices=/);
   assert.match(patched.bundle, /installBrowserRelay/);
+  assert.match(patched.bundle, /\(runtime,nextConfig=.*\) => \{/,
+    'the generated swap callback forwards refreshed runtime metadata to the browser relay');
   assert.ok(patched.bundle.includes(config.token), 'the trusted workbench owns the token');
   assert.ok(!patched.browserMain.includes(config.token));
   assert.ok(!patched.browserPreload.includes(config.token));
@@ -307,10 +309,13 @@ test('renderer-only BrowserView relay streams AI, validates capabilities and can
     endpoint = `http://127.0.0.1:${server.address().port}`;
     installBrowserRelay(root, {
       endpoint: primaryEndpoint, endpoints: [primaryEndpoint, endpoint], token, uiHash: 'relay',
+      runtimeHash: 'relay-runtime-hash', version: '1.2.1',
       bridgeRequestTimeoutMs: 50, bridgeStreamTimeoutMs: 1000
     }, pageRuntime);
     await waitFor(() => cdp.pageSource && cdp.bindingName, 'relay did not attach to the BrowserView');
     assert.ok(!cdp.pageSource.includes(token), 'page isolated world source must not contain the bridge token');
+    assert.match(cdp.pageSource, /"version":"1\.2\.1"/, 'hot-swappable browser pages receive current runtime metadata');
+    assert.match(cdp.pageSource, /"runtimeHash":"relay-runtime-hash"/);
     capability = /const capability = "([^"]+)"/.exec(cdp.pageSource)?.[1];
     assert.match(capability || '', /^[0-9a-f]{32}$/);
     const installedSource = cdp.pageSource;
@@ -2156,6 +2161,7 @@ test('bridge challenge proves identity, signs runtimes and authorizes online exp
   const server = await createBridge({
     port: 0, token: 'secret', epoch: 123, instance: 'owner-a', isEnabled: () => true,
     dictionary: { lookup: () => ({ found: false }) }, translate: async () => ({ translation: 'x' }),
+    getStatus: () => ({ version: '1.2.1', runtimeHash: 'runtime-hash', uiHash: 'ui-hash' }),
     getRuntime: () => runtime, onAuthorizeOnline: provider => authorized.push(provider), onError: () => {}
   });
   try {
@@ -2171,6 +2177,13 @@ test('bridge challenge proves identity, signs runtimes and authorizes online exp
     const downloaded = await fetch(base + '/runtime', { headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret' } });
     assert.equal(await downloaded.text(), runtime);
     assert.equal(downloaded.headers.get('x-runtime-signature'), crypto.createHmac('sha256', 'secret').update(runtime).digest('hex'));
+    const metadata = await (await fetch(base + '/runtime/meta', {
+      headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret' }
+    })).json();
+    assert.equal(metadata.version, '1.2.1');
+    assert.equal(metadata.runtimeHash, 'runtime-hash');
+    assert.equal(metadata.uiHash, 'ui-hash');
+    assert.equal(metadata.hash, crypto.createHash('sha256').update(runtime).digest('hex'));
     const auth = await fetch(base + '/online/authorize', { method: 'POST', headers: {
       Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': 'secret', 'Content-Type': 'application/json'
     }, body: JSON.stringify({ provider: 'google' }) });

@@ -278,7 +278,8 @@ function immersiveUI(config, transport, host) {
     disabled = !data.enabled;
     settings = { ...DEFAULTS, ...(data.settings || {}) };
     settings.shortcuts = { ...DEFAULTS.shortcuts, ...(data.settings?.shortcuts || {}) };
-    const stale = !!(config.version && data.version && data.version !== config.version);
+    const hotSwapped = !config.browser && globalThis.__translateAnywhereRuntimeStub?.hotSwap === true;
+    const stale = !!(config.version && data.version && data.version !== config.version && !hotSwapped);
     if (!stale) {
       staleSince = undefined;
       staleWarned = false;

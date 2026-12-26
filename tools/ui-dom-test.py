@@ -856,7 +856,30 @@ def stale_version_warning_test(browser, ui):
     page.evaluate("window.testVersion='1.0.1'; window.testUiHash='current'; window.dispatchEvent(new Event('focus'))")
     page.locator(".imt-toast").wait_for(state="hidden")
     page.close()
-    return "same-version hash mismatch stays quiet; package warning waits 20 seconds and clears on matching status"
+
+    workbench_page = browser.new_page(viewport={"width": 900, "height": 600})
+    workbench_page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html", body="<html><body><div class='interactive-session'><p id='chat'>Current chat.</p></div></body></html>"
+    ))
+    workbench_ui = ui.replace("location.protocol === 'vscode-file:'", "true")
+    workbench_page.add_init_script(f"""
+      window.testVersion='1.2.1'; window.testUiHash='new-hash'; window.timeOffset=0;
+      window.__translateAnywhereRuntimeStub={{hotSwap:true}};
+      const realNow=Date.now; Date.now=()=>realNow()+window.timeOffset;
+      ({workbench_ui})({json.dumps({'endpoint': ORIGIN, 'uiHash': 'old-hash', 'version': '1.2.0'})},{adapter});
+    """)
+    workbench_page.goto(ORIGIN + "/hot-swapped-workbench")
+    workbench_page.wait_for_timeout(150)
+    workbench_page.evaluate("window.timeOffset=22000; window.dispatchEvent(new Event('focus'))")
+    workbench_page.wait_for_timeout(100)
+    assert workbench_page.locator(".imt-toast:visible").count() == 0, \
+        "a downloaded runtime used stale embedded package metadata and nagged for a reload"
+    workbench_page.evaluate("window.__translateAnywhereRuntimeStub.hotSwap=false; window.timeOffset=43000; window.dispatchEvent(new Event('focus'))")
+    workbench_page.wait_for_timeout(50)
+    workbench_page.evaluate("window.timeOffset=65000; window.dispatchEvent(new Event('focus'))")
+    workbench_page.locator(".imt-toast:visible").filter(has_text="Reload Window").wait_for()
+    workbench_page.close()
+    return "same-version hash mismatch stays quiet; a real package mismatch warns, but a verified runtime hot swap does not"
 
 
 def lookup_retry_recovery_test(browser, ui):
@@ -3359,7 +3382,7 @@ def runtime_hot_swap_test(browser):
     # Obtain only the serialized installRuntimeStub function declaration.
     stub = stub[stub.index("function installRuntimeStub"):]
     token = "runtime-secret"
-    runtime = "export async function start(config, host) { window.newStarts=(window.newStarts||0)+1; const n=document.createElement('div'); n.id='new-runtime'; document.body.append(n); const click=()=>window.newClicks=(window.newClicks||0)+1; window.addEventListener('click',click); return { dispose(){ n.remove(); window.removeEventListener('click',click); } }; }"
+    runtime = "export async function start(config, host) { window.newStarts=(window.newStarts||0)+1; window.newRuntimeConfig={version:config.version,runtimeHash:config.runtimeHash,uiHash:config.uiHash}; const n=document.createElement('div'); n.id='new-runtime'; document.body.append(n); const click=()=>window.newClicks=(window.newClicks||0)+1; window.addEventListener('click',click); return { dispose(){ n.remove(); window.removeEventListener('click',click); } }; }"
     runtime_hash = hashlib.sha256(runtime.encode()).hexdigest()
     runtime_sig = hmac.new(token.encode(), runtime.encode(), hashlib.sha256).hexdigest()
     epoch = 7
@@ -3381,7 +3404,10 @@ def runtime_hot_swap_test(browser):
                 nonce = __import__("urllib.parse").parse.parse_qs(url.query)["nonce"][0]
                 proof = hmac.new(token.encode(), f"{nonce}8000{epoch}".encode(), hashlib.sha256).hexdigest()
                 return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body=json.dumps({"epoch": epoch, "runtimeHash": "new-hash", "proof": proof}))
-            if url.path == "/runtime/meta": return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body=json.dumps({"hash": served_hash, "size": len(served)}))
+            if url.path == "/runtime/meta": return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body=json.dumps({
+                "hash": served_hash, "size": len(served), "version": "1.2.1", "runtimeHash": served_hash,
+                "uiHash": "new-ui-hash"
+            }))
             if url.path == "/runtime": return route.fulfill(status=200, headers=headers | {"content-type": "text/javascript", "x-runtime-signature": served_sig if signature_good else "0" * 64}, body=served)
             if url.path == "/runtime/status": return route.fulfill(status=200, headers=headers | {"content-type": "application/json"}, body="{}")
             return route.fulfill(status=404, headers=headers, body="{}")
@@ -3392,14 +3418,24 @@ def runtime_hot_swap_test(browser):
           const click=()=>window.oldClicks++; window.addEventListener('click',click);
           return {dispose(){n.remove();window.removeEventListener('click',click)}};
         }"""
-        config = {"endpoint": "http://127.0.0.1:8000", "endpoints": ["http://127.0.0.1:8000"], "token": token, "embeddedHash": "old-hash"}
-        page.add_script_tag(content=f"{stub}\ninstallRuntimeStub({json.dumps(config)},{embedded});")
+        config = {"endpoint": "http://127.0.0.1:8000", "endpoints": ["http://127.0.0.1:8000"], "token": token,
+                  "embeddedHash": "old-hash", "runtimeHash": "old-runtime-hash", "uiHash": "old-ui-hash", "version": "1.2.0"}
+        swap = """(runtime, nextConfig) => {
+          window.newRelayConfig = {version:nextConfig?.version, runtimeHash:nextConfig?.runtimeHash, uiHash:nextConfig?.uiHash};
+        }"""
+        page.add_script_tag(content=f"{stub}\ninstallRuntimeStub({json.dumps(config)},{embedded},{swap});")
         page.wait_for_timeout(500)
         return page
     good = check(True)
     good.wait_for_function("document.getElementById('new-runtime') && !document.getElementById('old-runtime')")
     good.evaluate("document.body.click()")
     assert good.evaluate("window.oldClicks") == 0 and good.evaluate("window.newClicks") == 1
+    assert good.evaluate("window.newRuntimeConfig") == {
+        "version": "1.2.1", "runtimeHash": runtime_hash, "uiHash": "new-ui-hash"
+    }
+    assert good.evaluate("window.newRelayConfig") == {
+        "version": "1.2.1", "runtimeHash": runtime_hash, "uiHash": "new-ui-hash"
+    }
     good.close()
     bad = check(False)
     bad.wait_for_timeout(500)
@@ -3412,7 +3448,7 @@ def runtime_hot_swap_test(browser):
     broken.evaluate("document.body.click()")
     assert broken.evaluate("window.oldClicks") == 1
     broken.close()
-    return "blob-import hot swap disposes old listeners; bad signatures and broken starts preserve the active fallback"
+    return "blob-import hot swap updates runtime metadata for workbench and browser relay; failures preserve the active fallback"
 
 
 def main():

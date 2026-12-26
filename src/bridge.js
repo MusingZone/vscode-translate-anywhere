@@ -52,7 +52,13 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
     if ((route === '/ai' || route === '/lookup') && moved?.port) return reply(503, { moved: moved.port, error: 'Bridge ownership moved' });
     if (route === '/runtime/meta') {
       const runtime = String(getRuntime() || '');
-      return reply(200, { hash: crypto.createHash('sha256').update(runtime).digest('hex'), size: Buffer.byteLength(runtime) });
+      const status = getStatus();
+      return reply(200, {
+        hash: crypto.createHash('sha256').update(runtime).digest('hex'), size: Buffer.byteLength(runtime),
+        ...(typeof status.version === 'string' ? { version: status.version } : {}),
+        ...(typeof status.runtimeHash === 'string' ? { runtimeHash: status.runtimeHash } : {}),
+        ...(typeof status.uiHash === 'string' ? { uiHash: status.uiHash } : {})
+      });
     }
     if (route === '/runtime') {
       const runtime = String(getRuntime() || '');

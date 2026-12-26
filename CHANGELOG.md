@@ -2,11 +2,12 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.2.2] - 2026-12-27
 
 ### Fixed
-- **Test connection** now uses the same sample, output limit and 30-second timeout as **Authorize AI Model**. This prevents the former 24-token limit from cutting off reasoning models before they return a translation. The sidebar distinguishes output limits, empty responses and timeouts.
-- The VS Code UI integration now recognizes integrity checks in newer and forked VS Code 1.107 bundles that use formatted declarations or nullish coalescing, so enabling or repairing no longer fails with an unsupported-layout error.
+- The VS Code UI integration now recognizes integrity checks in newer and forked VS Code 1.107 bundles that use formatted declarations or nullish coalescing. Enabling or repairing no longer fails with an unsupported-layout error, and the original files remain unchanged if a layout is unsupported. Addresses issue #1, reported by @Hch0324; issue #2 was a duplicate. The fix was submitted in PR #4 by @MusingZone.
+- **Test connection** now uses the same sample, output limit and 30-second timeout as **Authorize AI Model**. This prevents the former 24-token limit from cutting off reasoning models before they return a translation. The sidebar distinguishes output limits, empty responses and timeouts. Thanks to @dnffabs for PR #3.
+- Runtime hot swaps now carry the current extension version and runtime hashes into the workbench and integrated-browser UI. An older embedded renderer no longer shows a false "updated, reload the window" toast after it has successfully loaded the newer runtime, while a genuinely failed hot swap still requests a reload.
 
 ## [1.2.1] - 2026-12-25
 

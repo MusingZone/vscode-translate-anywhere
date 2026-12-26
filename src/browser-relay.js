@@ -220,7 +220,8 @@ function installBrowserRelay(root, config, pageRuntime) {
 
   function pageSource(state) {
     const pageConfig = {
-      endpoint: activeEndpoint, endpoints, uiHash: config.uiHash, browser: true, browserOwner: state.owner
+      endpoint: activeEndpoint, endpoints, uiHash: config.uiHash, runtimeHash: config.runtimeHash,
+      version: config.version, browser: true, browserOwner: state.owner
     };
     return `(() => {
       'use strict';
