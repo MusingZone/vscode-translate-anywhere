@@ -6,6 +6,7 @@ All notable changes to this extension are documented here. The format follows [K
 
 ### Fixed
 - **Test connection** now uses the same sample, output limit and 30-second timeout as **Authorize AI Model**. This prevents the former 24-token limit from cutting off reasoning models before they return a translation. The sidebar distinguishes output limits, empty responses and timeouts.
+- The VS Code UI integration now recognizes integrity checks in newer and forked VS Code 1.107 bundles that use formatted declarations or nullish coalescing, so enabling or repairing no longer fails with an unsupported-layout error.
 
 ## [1.2.1] - 2026-12-25
 

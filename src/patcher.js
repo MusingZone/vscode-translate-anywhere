@@ -74,7 +74,9 @@ const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 // owns (those are verified against patch state by the extension host). This lets a new renderer coexist with
 // an active old Chat window and makes restore unable to leave the "installation corrupt" warning behind.
 const FRESH = '(await globalThis.__imtFreshChecksums?.())||';
-const ISPURE = /(async _isPure\(\)\{let \w+=)(this\.productService\.checksums\|\|\{\};)/;
+const FRESH_NULLISH = '(await globalThis.__imtFreshChecksums?.())??';
+const ISPURE =
+  /(async\s+_isPure\s*\(\s*\)\s*\{[^}]*?\b(?:let|const|var)\s+[$\w]+\s*=\s*\(?\s*)(this\.productService\.checksums(?:\s*(\|\||\?\?)\s*\{\s*\})?)(?=\s*\)?\s*[,;}])/;
 const PATCHED_PATHS = JSON.stringify(Object.values(CHECKSUMMED));
 const freshHelper = product => `globalThis.__imtFreshChecksums=async()=>{try{` +
   `const r=await fetch(new URL('${product}',location.href),{cache:'no-store'});` +
@@ -85,7 +87,7 @@ function withoutOurPatch(key, text, endpoint) {
   key = KIND[key] || key;
   const block = new RegExp(`\\n${escapeRegExp(BEGIN)}[\\s\\S]*?${escapeRegExp(END)}\\n`, 'g');
   if (key === 'bundle') return text.replace(block, '')
-    .split(FRESH).join('').split(BROWSER_HOOK).join('')
+    .split(FRESH).join('').split(FRESH_NULLISH).join('').split(BROWSER_HOOK).join('')
     .split('globalThis.__imtBrowserServices={cdp:this.cdpService,browsers:this.browserViewService};' +
       'globalThis.__imtInstallBrowserRelay?.(globalThis.__imtBrowserServices);').join('');
   if (key === 'html') {
@@ -142,7 +144,7 @@ const runtimeModule = runtime => `export const runtime = (\n${runtime}\n); expor
 // webview-only repairs update without a reload while real stub/relay changes still require a fresh renderer.
 const rendererIdentity = () => digest([
   STUB_VERSION, RUNTIME_ABI, installRuntimeStub.toString(), installBrowserRelay.toString(),
-  BROWSER_SERVICE.source, BROWSER_HOOK, FRESH, ISPURE.source
+  BROWSER_SERVICE.source, BROWSER_HOOK, FRESH, FRESH_NULLISH, ISPURE.source
 ].join('\n')).slice(0, 16);
 const patchConfig = ({ endpoint, endpoints = [], token, runtime, version }) => {
   const ladder = [...new Set([...(endpoints || []), endpoint].filter(Boolean))];
@@ -210,10 +212,13 @@ function patchWindow(window, originals, block, config) {
   try { checksums = JSON.parse(originals.product).checksums || {}; }
   catch { throw new Error('Unsupported product.json layout; installation left unchanged'); }
   checksummed = Object.hasOwn(checksums, CHECKSUMMED[keys.bundle]);
-  if (checksummed && !ISPURE.test(source)) {
+  const bundleSource = checksummed
+    ? source.replace(ISPURE, (_all, prefix, checksums, operator) =>
+      `${prefix}${operator === '??' ? FRESH_NULLISH : FRESH}${checksums}`)
+    : source;
+  if (checksummed && bundleSource === source) {
     throw new Error('Unsupported VS Code integrity-check layout; installation left unchanged');
   }
-  const bundleSource = checksummed ? source.replace(ISPURE, `$1${FRESH}$2`) : source;
   const bundleBlock = bundleSource === source ? block : block.replace(`${BEGIN}\n`, `${BEGIN}\n${freshHelper(window.product)}\n`);
   const bundle = bundleSource + '\n' + bundleBlock + '\n';
   let html = addConnectSource(html0, config.endpoints || config.endpoint);
