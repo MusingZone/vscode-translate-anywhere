@@ -1274,6 +1274,28 @@ test('provider presets are complete and overrides are validated', () => {
   assert.throws(() => resolveProvider('nope'), /Unknown/);
 });
 
+test('providers report output limits only when no translation was produced', async () => {
+  const stream = (...events) => new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''),
+    { headers: { 'content-type': 'text/event-stream' } });
+  const translate = (id, response) => translateWithProvider({
+    provider: resolveProvider(id), apiKey: 'test-key', text: 'hello', language: 'Chinese', fetchImpl: async () => response
+  });
+  const reasoning = { choices: [{ delta: { reasoning_content: 'thinking', content: null } }] };
+  const limit = { choices: [{ delta: {}, finish_reason: 'length' }] };
+  const usage = { choices: [], usage: { completion_tokens: 24 } };
+  await assert.rejects(translate('openai', stream(reasoning, limit, usage)), { code: 'OUTPUT_LIMIT' });
+  await assert.rejects(translate('openai', stream(reasoning)), { code: 'EMPTY_TRANSLATION' });
+  await assert.rejects(translate('openai', Response.json({ choices: [{ message: { content: '' }, finish_reason: 'length' }] })),
+    { code: 'OUTPUT_LIMIT' });
+  await assert.rejects(translate('anthropic', stream(
+    { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }
+  )), { code: 'OUTPUT_LIMIT' });
+  await assert.rejects(translate('anthropic', Response.json({ content: [], stop_reason: 'max_tokens' })),
+    { code: 'OUTPUT_LIMIT' });
+  const text = { choices: [{ delta: { content: '你好' } }] };
+  assert.equal(await translate('openai', stream(reasoning, text, limit)), '你好');
+});
+
 test('OpenAI-compatible and Anthropic providers stream, list models and report key errors', async () => {
   const seen = [];
   const { base, close } = await serve(async (req, res) => {
