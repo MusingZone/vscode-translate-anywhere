@@ -7,6 +7,7 @@ const os = require('node:os');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const online = require('../src/online');
+const providers = require('../src/providers');
 const realBridge = require('../src/bridge');
 const feedback = require('../src/feedback');
 const { releaseNoticeFor } = require('../src/release-notices');
@@ -150,6 +151,10 @@ async function activate(options = {}) {
   });
   const mocks = {
     vscode,
+    './providers': {
+      ...providers,
+      translateWithProvider: args => providers.translateWithProvider({ ...args, fetchImpl: h.nextResponse })
+    },
     './panel': { SettingsPanel: class {
       static viewType = 'translateAnywhere.panel';
       constructor(_context, api) {
@@ -1479,6 +1484,51 @@ test('untranslated echoes are retried with a stricter prompt, JSON envelopes unw
   } finally { h.dispose(); }
 });
 
+
+test('Test connection and Authorize AI use the same translation budget for reasoning models', async () => {
+  const h = await activate({ values: { 'translation.engine': 'ai', 'ai.provider': 'openai' } });
+  try {
+    await h.panelApi.setKey('openai', 'test-key');
+    const requests = [];
+    h.nextResponse = async (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ url, body });
+      const enough = body.max_tokens > 24;
+      const chunks = [
+        { choices: [{ delta: { reasoning_content: 'thinking', content: null } }] },
+        { choices: [{ delta: enough ? { content: '你好' } : {}, finish_reason: enough ? 'stop' : 'length' }] }
+      ];
+      return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join(''),
+        { headers: { 'content-type': 'text/event-stream' } });
+    };
+    const result = await h.panelApi.testProvider();
+    assert.equal(result.ok, true, result.error);
+    await h.commands.get('translateAnywhere.authorizeAI')();
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].body.max_tokens, 2048);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.match(h.infos.at(-1), /你好/);
+  } finally { h.dispose(); }
+});
+
+test('Test connection distinguishes truncated, empty and timed out responses from key errors', async () => {
+  const h = await activate({ values: { 'translation.engine': 'ai', 'ai.provider': 'openai' } });
+  try {
+    await h.panelApi.setKey('openai', 'test-key');
+    const check = async (respond, expected) => {
+      h.nextResponse = respond;
+      const result = await h.panelApi.testProvider();
+      assert.equal(result.ok, false);
+      assert.match(result.error, expected);
+      assert.doesNotMatch(result.error, /test-key/);
+    };
+    const empty = reason => async () => Response.json({ choices: [{ message: { content: null }, finish_reason: reason }] });
+    await check(empty('length'), /token limit/i);
+    await check(empty('stop'), /no translation/i);
+    await check(async () => { throw new DOMException('test-key', 'TimeoutError'); }, /timed out/i);
+    await check(async () => new Response('test-key', { status: 401 }), /Key rejected/);
+  } finally { h.dispose(); }
+});
 
 test('AI provider profiles restore model and URL while secrets expose only a masked hint', async () => {
   const h = await activate({ values: {

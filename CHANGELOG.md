@@ -2,6 +2,11 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Test connection** now uses the same sample, output limit and 30-second timeout as **Authorize AI Model**. This prevents the former 24-token limit from cutting off reasoning models before they return a translation. The sidebar distinguishes output limits, empty responses and timeouts.
+
 ## [1.2.1] - 2026-12-25
 
 ### Fixed

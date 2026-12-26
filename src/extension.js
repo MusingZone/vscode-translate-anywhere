@@ -655,6 +655,12 @@ async function activate(context) {
     }
   }
   function providerError(error, key, provider) {
+    if (error?.code === 'OUTPUT_LIMIT') return L('The model reached its token limit before returning a translation.',
+      '模型在生成译文前已达到 Token 上限。', 'Das Modell hat vor der Ausgabe einer Übersetzung das Token-Limit erreicht.');
+    if (error?.code === 'EMPTY_TRANSLATION') return L('The model returned no translation.',
+      '模型未返回译文。', 'Das Modell hat keine Übersetzung geliefert.');
+    if (error?.name === 'TimeoutError') return L('The request timed out. Try again.',
+      '请求超时，请重试。', 'Zeitüberschreitung der Anfrage. Bitte erneut versuchen.');
     let message = errorText(error);
     if (key) message = message.split(key).join('[redacted]');
     if (error?.status === 401 || error?.status === 403) return L('Key rejected', 'Key \u88ab\u62d2\u7edd', 'Schl\u00fcssel abgelehnt');
@@ -662,13 +668,19 @@ async function activate(context) {
     if (/fetch failed|network|ECONN|ENOTFOUND|ETIMEDOUT/i.test(message)) return L(`Cannot reach ${new URL(provider.baseUrl).host}`, `\u65e0\u6cd5\u8fde\u63a5 ${new URL(provider.baseUrl).host}`, `Keine Verbindung zu ${new URL(provider.baseUrl).host}`);
     return L('Connection test failed', '\u8fde\u63a5\u6d4b\u8bd5\u5931\u8d25', 'Verbindungstest fehlgeschlagen');
   }
+  function probeProvider(provider, apiKey) {
+    // Reasoning can consume the output budget before the first word of even a short translation.
+    return translateWithProvider({
+      provider, apiKey, text: 'Hello, world', language: LANGUAGES[targetLanguage()],
+      signal: AbortSignal.timeout(30000)
+    });
+  }
   async function testProviderConnection(id = aiProvider()) {
     const provider = resolveProvider(id, { baseUrl: config().get('ai.baseUrl', ''), model: config().get('ai.apiModel', '') });
     const key = await context.secrets.get(secretKey(id)) || '';
     const started = Date.now();
     try {
-      await translateWithProvider({ provider, apiKey: key, text: 'Hello', language: LANGUAGES[targetLanguage()],
-        signal: AbortSignal.timeout(15000), maxTokens: 24 });
+      await probeProvider(provider, key);
       return { ok: true, elapsed: Date.now() - started, model: provider.model };
     } catch (error) {
       return { ok: false, elapsed: Date.now() - started, model: provider.model, error: providerError(error, key, provider) };
@@ -683,10 +695,7 @@ async function activate(context) {
       const sample = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: L(`Testing ${provider.label} (${provider.model})…`, `正在测试 ${provider.label}（${provider.model}）…`,
           `${provider.label} (${provider.model}) wird getestet…`) },
-        () => translateWithProvider({
-          provider, apiKey, text: 'Hello, world', language: LANGUAGES[targetLanguage()],
-          signal: AbortSignal.timeout(30000)
-        })
+        () => probeProvider(provider, apiKey)
       );
       await vscode.window.showInformationMessage(L(`AI translation is ready: ${provider.label} ${provider.model} (${((Date.now() - started) / 1000).toFixed(1)}s) → ${sample}`,
         `AI 翻译可用：${provider.label} ${provider.model}（${((Date.now() - started) / 1000).toFixed(1)} 秒）→ ${sample}`,
