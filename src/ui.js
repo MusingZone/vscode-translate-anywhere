@@ -399,6 +399,7 @@ function immersiveUI(config, transport, host) {
               throw error;
             }
             if (message.done) return message;
+            if (message.reset) onDelta('', true);
             if (message.delta) onDelta(message.delta);
           }
         }
@@ -521,6 +522,8 @@ function immersiveUI(config, transport, host) {
       .imt-only>.imt-trans,.imt-only>:is(${KEPT}){font-size:var(--imt-fs)!important;line-height:var(--imt-lh)!important}
       .imt-only>.imt-trans{display:inline!important;margin:0!important;opacity:1!important;font-weight:inherit!important}
       .imt-toast{position:fixed!important;left:50%!important;bottom:24px!important;transform:translateX(-50%)!important;padding:6px 14px!important;border-radius:6px!important;background:var(--vscode-editorWidget-background,#252526)!important;color:var(--vscode-editorWidget-foreground,#eee)!important;border:1px solid var(--vscode-widget-border,#777)!important;z-index:2147483647!important;font:13px/1.5 var(--vscode-font-family,system-ui)!important;pointer-events:none!important}
+      .imt-toast.monaco-hover{pointer-events:auto!important}
+      .imt-dot.monaco-hover{overflow:visible!important;line-height:normal!important}
       .imt-toast.imt-toast-actionable{pointer-events:auto!important}
       .imt-toast button:focus-visible{outline:1px solid var(--vscode-focusBorder,#007acc)!important;outline-offset:2px!important}
       .imt-toast button{margin-left:10px!important;padding:1px 8px!important;border:1px solid var(--vscode-button-border,transparent)!important;border-radius:3px!important;background:var(--vscode-button-background,#0e639c)!important;color:var(--vscode-button-foreground,#fff)!important;font:inherit!important;cursor:pointer!important}
@@ -595,6 +598,9 @@ function immersiveUI(config, transport, host) {
     panel.className = 'imt-panel';
     panel.setAttribute('role', 'dialog');
     panel.hidden = true;
+    const nativeOverlay = (element, visible) => {
+      if (scope === 'workbench') element.classList.toggle('monaco-hover', visible);
+    };
     // SVG is built with DOM APIs: the workbench enforces Trusted Types, so innerHTML strings are not allowed.
     const icon = (...paths) => {
       const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -763,6 +769,8 @@ function immersiveUI(config, transport, host) {
       aiController?.abort();
       aiController = undefined;
       dot.hidden = panel.hidden = true;
+      nativeOverlay(dot, false);
+      nativeOverlay(panel, false);
     };
     const EDITABLE = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),.monaco-editor';
     function eligible(element) {
@@ -838,6 +846,7 @@ function immersiveUI(config, transport, host) {
       const rect = element.getBoundingClientRect();
       element.style.left = Math.max(8, Math.min(x, win.innerWidth - rect.width - 8)) + 'px';
       element.style.top = Math.max(8, Math.min(y, viewportHeight() - rect.height - 8)) + 'px';
+      if (element === dot) nativeOverlay(dot, true);
     }
     // The workbench window can extend under the Windows taskbar; keep floating UI inside the work area.
     function viewportHeight() {
@@ -872,7 +881,7 @@ function immersiveUI(config, transport, host) {
       panel.style.left = Math.max(8, Math.min(anchor.left, vw - width - 8)) + 'px';
       panel.style.top = top + 'px';
     }
-    const openPanel = () => { panel.hidden = false; placePanel(); };
+    const openPanel = () => { panel.hidden = false; nativeOverlay(panel, true); placePanel(); };
     if (typeof ResizeObserver === 'function') trackObserver(new ResizeObserver(() => placePanel())).observe(panel);
     function select() {
       if (disabled || pointerDownInPanel || dragging) return;
@@ -1031,6 +1040,7 @@ function immersiveUI(config, transport, host) {
         multiClickDotTimer = 0;
         multiClick = undefined;
         dot.hidden = true;
+        nativeOverlay(dot, false);
       }
     };
     listen(win, 'pointerdown', startDrag, { passive: true, capture: true });
@@ -1182,10 +1192,10 @@ function immersiveUI(config, transport, host) {
       const timer = later(() => controller.abort(new Error(engineText('Timeout'))), bridgeStreamTimeoutMs * 2 + 10000);
       let streamed = '';
       try {
-        const data = await streamAI(text, controller.signal, delta => {
+        const data = await streamAI(text, controller.signal, (delta, reset) => {
           if (revision !== id) return;
-          streamed += delta;
-          setResult(streamed);
+          streamed = reset ? '' : streamed + delta;
+          setResult(streamed || engineText('Running'));
         });
         if (revision !== id) return;
         setResult(data.translation);
@@ -1310,8 +1320,22 @@ function immersiveUI(config, transport, host) {
     const MIRRORED = ['class', 'aria-current', 'aria-selected', 'aria-expanded', 'aria-pressed', 'aria-checked', 'aria-disabled', 'hidden', 'disabled'];
     const TAG = /<\s*(\/?)\s*([gx])\s*(\d+)\s*(\/?)\s*>/gi;
     const stripTags = text => text.replace(TAG, '');
-    // While streaming, also hide a marker that has only partly arrived (e.g. "<g1" or "</").
-    const streamed = text => stripTags(text).replace(/<\s*\/?\s*(?:[gx]\s*\d*\s*\/?\s*)?$/i, '');
+    // Weak models sometimes rename a tag (<g1> → <c1>); map it back unless the source itself has that text.
+    const renamedTags = (translation, source) => {
+      let repaired = translation.replace(/<\s*(\/?)\s*([a-z])\s*(\d+)\s*(\/?)\s*>/gi,
+        (whole, close, letter, id, self) => /[gx]/i.test(letter) || source.includes(whole) ? whole : `<${close}${self ? 'x' : 'g'}${id}${self}>`);
+      for (const match of source.matchAll(/<g(\d+)>([\s\S]*?)<\/g\1>/gi)) {
+        const inner = match[2].replace(/<[^>]+>/g, '').trim();
+        if (/^[A-Za-z0-9_$]+(?:[._:/-][A-Za-z0-9_$]+)+$/.test(inner)) {
+          repaired = repaired.replace(new RegExp(`<g${match[1]}>([\\s\\S]*?)<\\/g${match[1]}>`, 'gi'),
+            () => `<g${match[1]}>${match[2]}</g${match[1]}>`);
+        }
+      }
+      return repaired;
+    };
+    // While streaming, map renamed tags back too, and hide a marker that has only partly arrived (e.g. "<g1", "<c" or "</").
+    const streamed = (text, source) => stripTags(renamedTags(text, source))
+      .replace(/<\s*\/?\s*(?:[a-z]\s*\d*\s*\/?\s*)?$/i, whole => source.endsWith(whole) ? whole : '');
     const jobs = new Map();
     // Translation-only blocks rebuilt in place from their own nodes: block -> how to restore it exactly.
     const placed = new WeakMap();
@@ -1354,12 +1378,17 @@ function immersiveUI(config, transport, host) {
         node.append(button);
       }
       node.hidden = false;
+      nativeOverlay(node, true);
       clearTimeout(toastTimer);
-      toastTimer = later(() => { node.hidden = true; }, duration);
+      toastTimer = later(() => {
+        node.hidden = true;
+        nativeOverlay(node, false);
+      }, duration);
       return () => {
         if (current !== toastSequence) return;
         clearTimeout(toastTimer);
         node.hidden = true;
+        nativeOverlay(node, false);
       };
     }
     if (scope === 'workbench' || scope === 'browser') toasters.push(toast);
@@ -1736,7 +1765,7 @@ function immersiveUI(config, transport, host) {
     async function runJob(job) {
       const { block, span, text, rich, controller, only } = job;
       let done = '';
-      const show = value => { span.textContent = rich ? streamed(value) : value; };
+      const show = value => { span.textContent = rich ? streamed(value, text) : value; };
       const cancelStale = () => {
         if (!controller.signal.aborted) {
           removeTranslation(block);
@@ -1749,8 +1778,9 @@ function immersiveUI(config, transport, host) {
             if (!isJobValid(job)) { cancelStale(); return; }
             let partial = '';
             try {
-              const data = await streamAI(part, controller.signal, delta => {
+              const data = await streamAI(part, controller.signal, (delta, reset) => {
                 if (!isJobValid(job)) { cancelStale(); return; }
+                if (reset) { partial = ''; show(done || t('translating')); return; }
                 partial += delta;
                 span.classList.remove('imt-loading');
                 show(done + partial);
@@ -1769,6 +1799,7 @@ function immersiveUI(config, transport, host) {
         }
         if (!isJobValid(job)) { cancelStale(); return; }
         span.classList.remove('imt-loading');
+        if (rich) done = renamedTags(done, text);
         if (only && place(block, span, done, text, rich)) return;
         // Bilingual, or a translation whose tags could not be matched safely: the original stays visible.
         showOriginal(block);

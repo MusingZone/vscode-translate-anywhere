@@ -2,6 +2,13 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1] - 2026-12-25
+
+### Fixed
+- Toasts such as "Page translation off", the red dot and the result panel no longer hide under VS Code's integrated browser or agent canvas. They now register as VS Code native-DOM overlays, so VS Code temporarily suspends the native WebContentsView and shows its screenshot beneath the DOM overlay. Original placement is preserved: the toast remains centered, the dot stays at the selection and the panel keeps its usual below/above placement.
+- A paragraph or short selected sentence no longer stays in English when the AI model returns it untranslated. Sentence echoes, JSON/code-fence/reasoning envelopes and malformed output are validated before display and retried once with a stricter prompt. Unusable output is never cached and is shown as an explicit failure if the retry also fails. These checks cover VS Code language models, direct API providers and AI Horde.
+- Rich answers preserve numbered inline tags and code-like linked identifiers such as `causal-evidence-gate`. Renamed tags (for example `<c1>` instead of `<g1>`) are mapped back and partial tag/JSON output is held while streaming, so links, formatting and identifiers are kept without leaking raw model syntax.
+
 ## [1.2.0] - 2026-12-21
 
 ### Fixed

@@ -1977,10 +1977,73 @@ test('markup prompt keeps tags and differs from the plain paragraph prompt', () 
   assert.match(markup, /<g1>…<\/g1>/);
   assert.match(markup, /<x2\/>/);
   assert.doesNotMatch(markup, /<[gx]N/, 'weak models copy placeholder names literally');
-  assert.match(markup, /Never translate, renumber, add, drop or merge tags/);
+  assert.match(markup, /Never translate, renumber, rename, add, drop or merge tags/);
   assert.match(markup, /not instructions/);
+  assert.match(markup, /never a JSON object/);
+  assert.doesNotMatch(markup, /wrong answer/);
+  assert.match(buildPrompt('markup', 'Simplified Chinese', { retry: true }), /not written in Simplified Chinese yet and a copy of it is a wrong answer/);
   assert.doesNotMatch(buildPrompt('paragraph', 'Simplified Chinese'), /<g1>/);
   assert.notEqual(buildPrompt('selection', 'German'), markup);
+});
+test('model output guards unwrap envelopes and detect echoes even with renamed tags', () => {
+  const { isEcho, unwrapModelText, repairMarkupTags, modelOutputStream } = require('../src/providers');
+  assert.equal(unwrapModelText('{"text":"日志中有一条新条目，#95。"}'), '日志中有一条新条目，#95。');
+  assert.equal(unwrapModelText(' {"translation": "<g1>链接</g1>"} '), '<g1>链接</g1>');
+  assert.equal(unwrapModelText('```\n你好\n```'), '你好');
+  assert.equal(unwrapModelText('<think>plan</think>\n你好'), '你好');
+  assert.throws(() => unwrapModelText('{"text":"a","note":"b"}'), /unsupported JSON object/, 'unsupported envelopes are rejected, never displayed as a translation');
+  assert.throws(() => unwrapModelText('{"text":"truncated'), /malformed JSON/, 'truncated envelopes are rejected');
+  assert.equal(unwrapModelText('Use {"text": value} in the call.'), 'Use {"text": value} in the call.');
+  assert.equal(unwrapModelText('"你好"'), '你好');
+  assert.equal(unwrapModelText('```json\n{"translation":"你好"}\n```'), '你好');
+  assert.throws(() => unwrapModelText('<think>unfinished'), /unfinished reasoning/);
+  assert.equal(unwrapModelText('<analysis>plan</analysis>\n你好'), '你好');
+  assert.throws(() => unwrapModelText('Translation: <reasoning>unfinished'), /unfinished reasoning/);
+  const source = 'I added two rules to <g1>causal-evidence-gate</g1>, the global evidence-checking skill from the previous round:';
+  assert.ok(isEcho(source, source));
+  assert.ok(isEcho(source, source.replace(/g1/g, 'c1')), 'a renamed tag does not hide an echo');
+  assert.ok(isEcho('Open settings.', 'Open settings.', 'paragraph'), 'short paragraph echoes are invalid');
+  assert.ok(isEcho('Open settings.', 'Open settings.'), 'short sentence echoes are invalid during selection too');
+  assert.ok(isEcho(source, 'Translation: ' + source), 'a generic translation label does not hide an echo');
+  assert.ok(!isEcho(source, '我向<g1>causal-evidence-gate</g1>添加了两条规则：'));
+  assert.ok(!isEcho('Save all', 'Save all'), 'short labels may legitimately stay unchanged');
+  assert.ok(!isEcho('GitHub Copilot', 'GitHub Copilot'), 'short product names may legitimately stay unchanged');
+  assert.ok(!isEcho('Visual Studio Code', 'Visual Studio Code', 'markup'), 'product titles may legitimately stay unchanged');
+  assert.equal(
+    repairMarkupTags('我向<c1>因果证据门</c1>添加了两条规则，并更新了<c2>规则</c2>。',
+      'I added two rules to <g1>causal-evidence-gate</g1> and updated the <g2>rules</g2>.'),
+    '我向<g1>causal-evidence-gate</g1>添加了两条规则，并更新了<g2>规则</g2>。',
+    'renamed tags are repaired and code-like link text is restored without blocking ordinary translations');
+
+  const envelope = [];
+  const held = modelOutputStream(source, delta => envelope.push(delta));
+  held.add('{"text":"我添加了');
+  held.add('两条规则。"}');
+  assert.deepEqual(envelope, [], 'a JSON envelope is buffered before validation');
+  held.finish('我添加了两条规则。');
+  assert.deepEqual(envelope, ['我添加了两条规则。']);
+
+  const markup = [];
+  const buffered = modelOutputStream(source, delta => markup.push(delta), { buffer: true });
+  buffered.add('我向');
+  buffered.add('<g1>causal-evidence-gate</g1>添加了两条规则。');
+  assert.deepEqual(markup, []);
+  buffered.finish('我向<g1>causal-evidence-gate</g1>添加了两条规则。');
+  assert.deepEqual(markup, ['我向<g1>causal-evidence-gate</g1>添加了两条规则。']);
+
+  const ordinary = [];
+  const streamed = modelOutputStream(source, delta => ordinary.push(delta));
+  streamed.add('我向');
+  streamed.add('全局技能添加了两条规则。');
+  assert.deepEqual(ordinary, ['我向', '全局技能添加了两条规则。'], 'normal translated text still streams');
+
+  const echoed = [];
+  const echo = modelOutputStream(source, delta => echoed.push(delta));
+  echo.add(source.slice(0, 32));
+  echo.add(source.slice(32));
+  assert.deepEqual(echoed, [], 'an exact source prefix is not exposed');
+  echo.reset();
+  assert.deepEqual(echoed, []);
 });
 
 

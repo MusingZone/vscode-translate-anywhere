@@ -146,10 +146,11 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
       const abort = new AbortController();
       res.on('close', () => { if (!res.writableFinished) abort.abort(); });
       let streaming = false;
+      // A null delta means the text streamed so far is discarded (the model is asked again).
       const onDelta = delta => {
-        if (res.destroyed) return;
+        if (res.destroyed || (delta === null && !streaming)) return;
         if (!streaming) { streaming = true; res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', ...cors() }); }
-        res.write(JSON.stringify({ delta }) + '\n');
+        res.write(JSON.stringify(delta === null ? { reset: true } : { delta }) + '\n');
       };
       try {
         const result = await translate(body.text, onDelta, abort.signal, mode);

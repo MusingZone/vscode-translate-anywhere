@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { Dictionary } = require('./dictionary');
 const { DEFAULT_MIRRORS, GERMAN_MIRRORS, RELEASE_TAG, locateDictionary, downloadDictionary } = require('./dictionary-store');
-const { PROVIDERS, buildPrompt, resolveProvider, translateWithProvider, listProviderModels } = require('./providers');
+const { PROVIDERS, buildPrompt, isEcho, unwrapModelText, repairMarkupTags, modelOutputStream, resolveProvider, translateWithProvider, listProviderModels } = require('./providers');
 const { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator } = require('./online');
 const { SettingsPanel } = require('./panel');
 const { compareVersions, createBridge, PORT, PORTS } = require('./bridge');
@@ -463,7 +463,7 @@ async function activate(context) {
     picker.show();
     return result;
   }
-  async function runModel(model, text, timeoutMs, onDelta, signal, token, mode = 'selection') {
+  async function runModel(model, text, timeoutMs, onDelta, signal, token, mode = 'selection', retry = false) {
     const cancellation = new vscode.CancellationTokenSource();
     const timer = setTimeout(() => cancellation.cancel(), timeoutMs);
     const cancel = () => cancellation.cancel();
@@ -472,7 +472,7 @@ async function activate(context) {
     const language = LANGUAGES[targetLanguage()];
     try {
       const messages = [
-        vscode.LanguageModelChatMessage.User(buildPrompt(mode, language)),
+        vscode.LanguageModelChatMessage.User(buildPrompt(mode, language, { retry })),
         vscode.LanguageModelChatMessage.User(JSON.stringify({ text }))
       ];
       const native = (context.extension.packageJSON.contributes.configuration.properties[`${SECTION}.targetLanguage`]
@@ -587,28 +587,63 @@ async function activate(context) {
     aiInFlight++;
     try {
       const started = Date.now();
-      let translation;
       let label;
-      if (model) {
-        // The consent dialog would open in this (bridge-owning) window, which may not be the one the user is reading.
-        // Only allow it to prompt when this window is focused; otherwise fail fast with instructions.
-        if (context.languageModelAccessInformation.canSendRequest(model) !== true && !vscode.window.state.focused) {
-          throw new Error(AUTHORIZE_HINT());
-        }
-        translation = await runModel(model, text, 30000, onDelta, signal, undefined, mode);
-        label = model.name;
-      } else {
-        const timeout = AbortSignal.timeout(30000);
-        translation = await translateWithProvider({
-          provider, apiKey: await context.secrets.get(secretKey(provider.id)) || '', text, mode,
-          language: LANGUAGES[targetLanguage()], onDelta,
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout
-        }).catch(error => {
-          if (timeout.aborted) throw new Error(L('AI translation timed out after 30 s.', 'AI 翻译超时（30 秒）。', 'Zeitüberschreitung der KI-Übersetzung nach 30 s.'));
+      const attempt = async retry => {
+        const output = modelOutputStream(text, onDelta, { buffer: mode === 'markup' });
+        let raw;
+        try {
+          if (model) {
+            // The consent dialog would open in this (bridge-owning) window, which may not be the one the user is reading.
+            // Only allow it to prompt when this window is focused; otherwise fail fast with instructions.
+            if (context.languageModelAccessInformation.canSendRequest(model) !== true && !vscode.window.state.focused) {
+              throw new Error(AUTHORIZE_HINT());
+            }
+            label = model.name;
+            raw = await runModel(model, text, 30000, fragment => output.add(fragment), signal, undefined, mode, retry);
+          } else {
+            const timeout = AbortSignal.timeout(30000);
+            label = `${provider.label} ${provider.model}`;
+            raw = await translateWithProvider({
+              provider, apiKey: await context.secrets.get(secretKey(provider.id)) || '', text, mode, retry,
+              language: LANGUAGES[targetLanguage()], onDelta: fragment => output.add(fragment),
+              signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+            }).catch(error => {
+              if (timeout.aborted) throw new Error(L('AI translation timed out after 30 s.', 'AI 翻译超时（30 秒）。', 'Zeitüberschreitung der KI-Übersetzung nach 30 s.'));
+              throw error;
+            });
+          }
+          const translation = mode === 'markup'
+            ? repairMarkupTags(unwrapModelText(raw), text)
+            : unwrapModelText(raw);
+          if (isEcho(text, translation, mode)) {
+            output.reset();
+            return { invalid: 'echo' };
+          }
+          output.finish(translation);
+          return { translation };
+        } catch (error) {
+          output.reset();
+          if (error?.code === 'MODEL_OUTPUT') return { invalid: 'shape', error };
           throw error;
-        });
-        label = `${provider.label} ${provider.model}`;
+        }
+      };
+      let attemptResult = await attempt(false);
+      if (attemptResult.invalid) {
+        output.appendLine(`AI ${engine}: returned invalid ${attemptResult.invalid} output; retrying (${mode})`);
+        attemptResult = await attempt(true);
+        if (attemptResult.invalid) {
+          const shapeError = attemptResult.error;
+          if (shapeError) {
+            throw new Error(L('The model returned unusable output instead of a translation. Try again or choose another model.',
+              '模型返回了无法使用的内容而不是译文。请重试或换一个模型。',
+              'Das Modell hat statt einer Übersetzung unbrauchbare Ausgabe geliefert. Erneut versuchen oder ein anderes Modell wählen.'));
+          }
+          throw new Error(L('The model returned the text untranslated. Try again or choose another model.',
+            '模型原样返回了原文，没有翻译。请重试或换一个模型。',
+            'Das Modell hat den Text unübersetzt zurückgegeben. Erneut versuchen oder ein anderes Modell wählen.'));
+        }
       }
+      const translation = attemptResult.translation;
       const elapsed = ((Date.now() - started) / 1000).toFixed(1);
       output.appendLine(`AI ${engine}: ${elapsed}s for ${text.length} chars (${mode})`);
       const result = { translation, source: `AI · ${label} · ${elapsed}s` };

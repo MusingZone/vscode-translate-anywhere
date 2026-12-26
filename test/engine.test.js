@@ -1405,6 +1405,80 @@ test('one stable bridge translates from background windows without focus handove
   } finally { peer.dispose(); owner.dispose(); }
 });
 
+test('untranslated echoes are retried with a stricter prompt, JSON envelopes unwrapped and failures never cached', async () => {
+  const net = require('node:net');
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const token = 'echo-test-token';
+  const createBridge = options => realBridge.createBridge({ ...options, token, port });
+  const prompts = [];
+  let replies = [];
+  const model = {
+    id: 'flash', vendor: 'customendpoint', name: 'flash', family: 'flash',
+    async sendRequest(messages) {
+      prompts.push(messages[0].content);
+      const reply = replies.shift();
+      return { text: (async function* () { yield reply; })() };
+    }
+  };
+  const h = await activate({
+    values: { 'integration.enabled': true, 'translation.engine': 'ai', 'ai.modelId': model.id }, models: [model],
+    createBridge, setup: folder => {
+      fs.mkdirSync(path.join(folder, 'state'), { recursive: true });
+      fs.writeFileSync(path.join(folder, 'state', 'bridge-token'), token);
+    }
+  });
+  Object.assign(h.vscode, {
+    CancellationTokenSource: class { constructor() { this.token = { isCancellationRequested: false }; } cancel() { this.token.isCancellationRequested = true; } dispose() {} },
+    LanguageModelChatMessage: { User: content => ({ content }) },
+    LanguageModelError: class extends Error {}
+  });
+  const post = async (text, mode) => {
+    const response = await fetch(`http://127.0.0.1:${port}/ai`, {
+      method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, mode })
+    });
+    return (await response.text()).trim().split('\n').map(line => JSON.parse(line));
+  };
+  const source = 'I added two rules to <g1>causal-evidence-gate</g1>, the global evidence-checking skill from the previous round:';
+  try {
+    await flush();
+    replies = [source, '我向上一轮的全局证据检查技能<g1>因果证据门</g1>添加了两条规则：'];
+    let lines = await post(source, 'markup');
+    assert.equal(prompts.length, 2);
+    assert.doesNotMatch(prompts[0], /a copy of it is a wrong answer/);
+    assert.match(prompts[1], /a copy of it is a wrong answer/);
+    assert.deepEqual(lines.map(line => Object.keys(line)[0]), ['delta', 'done'],
+      'the first echo never reaches the stream; the second answer is the only visible delta');
+    assert.match(lines.at(-1).translation, /^我向.*<g1>causal-evidence-gate<\/g1>/,
+      'a code-like linked identifier is restored, not translated');
+
+    replies = ['{"text":"<g1>日志</g1>中有一条新条目，#95。"}'];
+    lines = await post('There is a new entry in the <g1>journal</g1>, #95.', 'markup');
+    assert.equal(lines.at(-1).translation, '<g1>日志</g1>中有一条新条目，#95。');
+
+    replies = ['Open settings.', '打开设置。'];
+    lines = await post('Open settings.', 'paragraph');
+    assert.equal(lines.at(-1).translation, '打开设置。', 'short paragraph echoes are retried too');
+
+    replies = ['{"text":"truncated', '{"text":"你好，世界。"}'];
+    lines = await post('Hello world.', 'markup');
+    assert.deepEqual(lines.map(line => Object.keys(line)[0]), ['delta', 'done'],
+      'malformed JSON is not streamed before the successful retry');
+    assert.equal(lines.at(-1).translation, '你好，世界。');
+
+    const stubborn = 'This whole sentence keeps coming back exactly as it was sent.';
+    replies = [stubborn, stubborn];
+    lines = await post(stubborn, 'paragraph');
+    assert.match(lines.at(-1).error, /untranslated/);
+    replies = ['这整句话终于被翻译了。'];
+    lines = await post(stubborn, 'paragraph');
+    assert.equal(lines.at(-1).translation, '这整句话终于被翻译了。', 'a rejected echo is not served from the cache');
+  } finally { h.dispose(); }
+});
+
 
 test('AI provider profiles restore model and URL while secrets expose only a masked hint', async () => {
   const h = await activate({ values: {

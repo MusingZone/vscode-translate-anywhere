@@ -1,6 +1,6 @@
 'use strict';
 
-const { buildPrompt, sseData } = require('./providers');
+const { buildPrompt, isEcho, unwrapModelText, repairMarkupTags, sseData } = require('./providers');
 
 const AI_HORDE_CHAT_URL = 'https://oai.aihorde.net/v1/chat/completions';
 const AI_HORDE_MODELS_URL = 'https://oai.aihorde.net/v1/models';
@@ -124,7 +124,7 @@ async function translateWithAIHorde({
   const body = {
     ...selection,
     messages: [
-      { role: 'system', content: buildPrompt(mode, targetLanguage) + ' Return the translated text itself, never a JSON object or a quoted JSON string.' },
+      { role: 'system', content: buildPrompt(mode, targetLanguage) },
       { role: 'user', content: JSON.stringify({ text }) }
     ],
     max_tokens: AI_HORDE_MAX_TOKENS,
@@ -179,6 +179,7 @@ async function translateWithAIHorde({
   }
   if (typeof translation !== 'string') translation = '';
   translation = cleanAIHordeText(translation);
+  if (mode === 'markup') translation = repairMarkupTags(translation, text);
   if (!translation || translation.length > 6000) throw new Error('AI Horde: empty or invalid translation.');
   // Some workers echo the instructions instead of answering; another worker may do better.
   if (translation.startsWith(body.messages[0].content.slice(0, 60))) {
@@ -186,42 +187,30 @@ async function translateWithAIHorde({
   }
   // Weak workers sometimes copy the placeholder names from the instructions (<gN>) or return the text untranslated.
   const placeholder = /<\s*\/?\s*[gx]\s*[a-z]\w*\s*\/?\s*>/i;
-  if ((placeholder.test(translation) && !placeholder.test(text)) || isEcho(text, translation)) {
+  if ((placeholder.test(translation) && !placeholder.test(text)) || isEcho(text, translation, mode)) {
     throw Object.assign(new Error('AI Horde: the community worker returned the text untranslated. Try again.'), { retryable: true, retryAfter: 0 });
   }
   return translation;
 }
 
-const plainWords = value => value.replace(/<\s*\/?\s*[gx]\s*\w*\s*\/?\s*>/gi, '').replace(/[\s\p{P}]+/gu, ' ').trim().toLowerCase();
-// Short labels and product names may legitimately stay the same; a whole sentence should not.
-function isEcho(source, translation) {
-  const words = plainWords(source);
-  return words.split(' ').length >= 6 && words === plainWords(translation);
-}
-
 // Volunteer workers differ: some leak reasoning despite include_reasoning=false, some double-encode UTF-8.
 function cleanAIHordeText(text) {
-  const reasoningEnd = text.lastIndexOf('</think>');
-  if (reasoningEnd >= 0) text = text.slice(reasoningEnd + '</think>'.length);
   text = text.trim();
   if (/[\u0080-\u00ff]/.test(text) && !/[^\u0000-\u00ff]/.test(text)) {
     try { text = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(text, char => char.charCodeAt(0))); }
     catch { /* genuine Latin-1 text */ }
   }
-  const fenced = /^```json\s*\n([\s\S]*?)\n```\s*$/i.exec(text);
-  if (fenced) text = fenced[1].trim();
-  if (text.startsWith('{')) {
-    let data;
-    try { data = JSON.parse(text); }
-    catch {
-      throw Object.assign(new Error('AI Horde: the worker returned malformed translation JSON. Try again.'), { retryable: true, retryAfter: 0 });
-    }
-    if (!data || Object.keys(data).length !== 1 || typeof data.text !== 'string') {
-      throw Object.assign(new Error('AI Horde: the worker returned an unsupported translation JSON object. Try again.'), { retryable: true, retryAfter: 0 });
-    }
-    text = data.text.trim();
+  try {
+    return unwrapModelText(text);
+  } catch (error) {
+    const detail = /unfinished reasoning/.test(error.message) ? 'unfinished reasoning' :
+      /malformed JSON/.test(error.message) ? 'malformed translation JSON' :
+      /unfinished code fence/.test(error.message) ? 'unfinished translation code fence' :
+      'unsupported translation JSON';
+    throw Object.assign(new Error(`AI Horde: the worker returned ${detail}. Try again.`), {
+      retryable: true, retryAfter: 0, cause: error
+    });
   }
-  return text;
 }
 
 async function translateSegment({

@@ -374,6 +374,156 @@ SETTINGS_PAGE = """<!doctype html><html><head><meta charset="utf-8"></head><body
 </body></html>"""
 
 
+NATIVE_VIEW_PAGE = """<!doctype html><html><head><meta charset="utf-8"></head><body style="font:13px sans-serif;margin:0">
+<div class="browser-root"><div class="browser-container" id="view" style="position:fixed;left:40px;top:60px;width:560px;height:500px;background:#ddd"></div></div>
+<div class="interactive-session" style="position:fixed;left:610px;top:60px;width:282px;height:500px"><div class="monaco-list">
+ <div class="interactive-item-container"><div class="rendered-markdown">
+  <p id="c1">The assistant answer paragraph explains the change in detail for everyone.</p>
+ </div></div>
+</div>
+<div class="interactive-input-part"><div class="monaco-editor"><textarea id="input">chat input</textarea></div></div></div>
+</body></html>"""
+
+
+def streamed_renamed_tags_test(browser, ui):
+    """A model that renames <g1> to <c1> must not leak tag text while the reply is still streaming."""
+    page = browser.new_page(viewport={"width": 900, "height": 600})
+    page.route(ORIGIN + "/**", lambda r: r.fulfill(status=200, content_type="text/html",
+        body='<!doctype html><html><head><meta charset="utf-8"></head><body><div id="release-notes-tokenization"></div><p id="sr">Turn on the <a id="srl" href="#x">gate rules</a> first, then check the evidence.</p></body></html>'))
+    page.goto(ORIGIN + "/sr")
+    adapter = """async (url, options={}) => {
+      const target = new URL(url);
+      const json = value => new Response(JSON.stringify(value), {headers: {'content-type': 'application/json'}});
+      if (target.pathname === '/status') return json({enabled:true, version:'test', settings:{
+        targetLanguage:'zh-CN', translationEngine:'ai', uiLanguage:'en', fullPageMode:'bilingual',
+        shortcuts:{paragraph:'Alt+Z', fullPage:'Alt+W'}}});
+      if (target.pathname !== '/ai') return json({});
+      const line = value => new TextEncoder().encode(JSON.stringify(value) + '\\n');
+      return new Response(new ReadableStream({ async start(c) {
+        c.enqueue(line({delta:'先打开<c1>门'}));
+        c.enqueue(line({delta:'规则</c1>，再<c'}));
+        await new Promise(resolve => { window.finishStream = resolve; });
+        c.enqueue(line({done:true, translation:'先打开<c1>门规则</c1>，再检查证据。', source:'AI · mock'}));
+        c.close();
+      }}), {headers: {'content-type': 'application/x-ndjson'}});
+    }"""
+    page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': ORIGIN, 'token': 't'})},{adapter});")
+    page.wait_for_timeout(300)
+    page.hover("#srl")
+    page.keyboard.press("Alt+z")
+    page.wait_for_function("typeof window.finishStream === 'function' && "
+                           "(document.querySelector('#sr .imt-trans')?.textContent || '').includes('规则')", timeout=6000)
+    partial = page.evaluate("document.querySelector('#sr .imt-trans').textContent")
+    assert "<" not in partial and "c1" not in partial, f"streaming shows renamed tag text: {partial!r}"
+    page.evaluate("window.finishStream()")
+    page.wait_for_function("(document.querySelector('#sr .imt-trans:not(.imt-loading)')?.textContent || '').includes('证据')", timeout=6000)
+    final = page.evaluate("document.querySelector('#sr .imt-trans').textContent")
+    assert "<" not in final and page.evaluate("document.querySelector('#sr .imt-trans a')?.textContent") == "门规则", final
+    page.close()
+    return "renamed tags and partial markers stay hidden while streaming; the link survives"
+
+
+def native_view_avoidance_test(browser, handle, ui):
+    """Translate Anywhere floaters join VS Code's native-overlay occlusion set; default placement stays unchanged."""
+    page = browser.new_page(viewport={"width": 900, "height": 600}, screen={"width": 900, "height": 600})
+
+    def route(r):
+        if r.request.url.endswith("/wb"):
+            return r.fulfill(status=200, content_type="text/html", body=NATIVE_VIEW_PAGE)
+        return handle(r)
+
+    page.route(ORIGIN + "/**", route)
+    page.goto(ORIGIN + "/wb")
+    page.evaluate("""() => {
+      const definitions = [
+        {className:'monaco-hover', type:'hover'},
+        {className:'monaco-menu-container', type:'menu'},
+        {className:'notification-toast-container', type:'notification'},
+      ];
+      const observed = new WeakSet();
+      const sync = () => {
+        const view = document.getElementById('view');
+        const bounds = view.getBoundingClientRect();
+        const overlaps = [];
+        for (const definition of definitions) for (const overlay of document.getElementsByClassName(definition.className)) {
+          if (overlay.contains(view)) continue;
+          const r = overlay.getBoundingClientRect();
+          const left = Math.max(bounds.left, r.left);
+          const right = Math.min(bounds.right, r.right);
+          const top = Math.max(bounds.top, r.top);
+          const bottom = Math.min(bounds.bottom, r.bottom);
+          if (!overlay.offsetWidth || !overlay.offsetHeight || right <= left || bottom <= top) continue;
+          const hit = document.elementFromPoint((left + right) / 2 - scrollX, (top + bottom) / 2 - scrollY);
+          if (hit && overlay.contains(hit)) overlaps.push(definition.type);
+        }
+        view.dataset.imtObscured = overlaps.length ? 'true' : 'false';
+        view.dataset.imtOverlayTypes = overlaps.join(',');
+        view.dataset.imtPauseMessage = overlaps.includes('notification') ? 'true' : 'false';
+      };
+      const track = () => {
+        for (const definition of definitions) for (const overlay of document.getElementsByClassName(definition.className)) {
+          if (observed.has(overlay)) continue;
+          observed.add(overlay);
+          new MutationObserver(sync).observe(overlay, {
+            attributes:true, attributeFilter:['class','style'], childList:true, subtree:true
+          });
+        }
+        sync();
+      };
+      new MutationObserver(track).observe(document.body, {subtree:true, childList:true});
+      track();
+    }""")
+    wb_ui = ui.replace("location.protocol === 'vscode-file:'", "true")
+    page.add_script_tag(content=f"({wb_ui})({json.dumps({'endpoint': ORIGIN, 'token': 't'})});")
+    page.wait_for_timeout(200)
+    marker = """sel => {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return { marker: document.querySelector(sel).classList.contains('monaco-hover'),
+        center: r.left + r.width / 2, position: getComputedStyle(document.querySelector(sel)).position,
+        obscured: document.getElementById('view').dataset.imtObscured === 'true',
+        types: document.getElementById('view').dataset.imtOverlayTypes,
+        pause: document.getElementById('view').dataset.imtPauseMessage === 'true' };
+    }"""
+    page.locator("#input").focus()
+    page.keyboard.press("Alt+w")
+    page.locator(".imt-toast:visible").wait_for()
+    result = page.evaluate(marker, ".imt-toast")
+    assert result["marker"] and result["obscured"], ("toast did not join native overlay occlusion", result)
+    assert result["types"] == "hover" and not result["pause"], ("toast became a notification overlay", result)
+    assert result["position"] == "fixed", ("monaco-hover CSS changed toast positioning", result)
+    assert abs(result["center"] - 450) < 2, ("toast lost default centered placement", result)
+    page.wait_for_function("document.getElementById('c1').textContent.includes('译')", timeout=6000)
+    page.keyboard.press("Alt+w")
+    page.wait_for_function("document.querySelectorAll('.imt-trans,.imt-only').length === 0")
+    result = page.evaluate(marker, ".imt-toast")
+    assert result["marker"] and result["obscured"], ("restore toast did not join native overlay occlusion", result)
+    page.wait_for_timeout(2300)
+    assert not page.locator(".imt-toast").evaluate("el => el.classList.contains('monaco-hover')"), "hidden toast kept the native view obscured"
+    page.evaluate("document.activeElement.blur()")
+    select_text(page, "c1", 50)
+    page.locator(".imt-dot").wait_for(state="visible", timeout=3000)
+    assert page.locator(".imt-dot").evaluate("el => el.classList.contains('monaco-hover')"), "dot did not join native overlay occlusion"
+    page.locator(".imt-dot").evaluate("el => { el.style.left = '100px'; el.style.top = '100px'; }")
+    page.wait_for_function("document.getElementById('view').dataset.imtObscured === 'true'")
+    result = page.evaluate(marker, ".imt-dot")
+    assert result["obscured"] and result["types"] == "hover", ("visible dot was not observed over the native view", result)
+    page.locator(".imt-dot").evaluate("el => { el.style.left = '620px'; el.style.top = '100px'; }")
+    page.wait_for_function("document.getElementById('view').dataset.imtObscured === 'false'")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent.startsWith('译')")
+    page.wait_for_timeout(100)
+    assert page.locator(".imt-panel").evaluate("el => el.classList.contains('monaco-hover')"), "panel did not join native overlay occlusion"
+    result = page.evaluate(marker, ".imt-panel")
+    assert result["obscured"], ("panel overlap was not reported to native overlay manager", result)
+    page.keyboard.press("Escape")
+    page.evaluate("getSelection().removeAllRanges()")
+    page.wait_for_timeout(50)
+    assert not page.locator(".imt-dot").evaluate("el => el.classList.contains('monaco-hover')")
+    assert not page.locator(".imt-panel").evaluate("el => el.classList.contains('monaco-hover')")
+    page.close()
+    return "toast, dot and panel register as VS Code native overlays and keep their original placement"
+
+
 def settings_test(browser, handle, ui, status):
     """Settings editor surface, custom shortcut from settings, and a surface switched off in settings."""
     page = browser.new_page(viewport={"width": 800, "height": 600}, screen={"width": 800, "height": 600})
@@ -1288,6 +1438,8 @@ RELEASE_NOTES = """<!doctype html><html><head><meta charset="utf-8"></head><body
 <p id="rb">Press the <button id="btn">Try it now</button> button to start.</p>
 <p id="rd">DROPTAG Open the <a id="dl" href="#editor">editor settings</a> to try it.</p>
 <p id="rsp">SPACED Use the <a id="sl" href="#editor">new layout</a> today.</p>
+<p id="rr">RENAMED Turn on the <a id="rrl" href="#editor">gate rules</a> first.</p>
+<p id="rp">PROTECTED Keep the <a id="rpl" href="#skill">causal-evidence-gate</a> link exact.</p>
 <p id="rw"><a id="wl" href="#editor">SWAP Click <b id="wb">here</b></a> to continue.</p>
 <p id="lt">Values &lt;= 0 disable the limit entirely.</p>
 <h2 id="editor">Editor experience</h2>
@@ -1318,9 +1470,9 @@ def release_notes_test(browser, handle, ui, status):
     page.goto(ORIGIN + "/rn")
     page.add_script_tag(content=f"({ui})({json.dumps({'endpoint': ORIGIN, 'token': 't'})});")
     page.wait_for_timeout(300)
-    ids = ["tl1", "tl2", "toc-title", "accessibility", "rs", "rl", "rc", "rb", "rsp", "rw", "lt"]
+    ids = ["tl1", "tl2", "toc-title", "accessibility", "rs", "rl", "rc", "rb", "rsp", "rr", "rp", "rw", "lt"]
     page.evaluate(f"""window.orig = Object.fromEntries({json.dumps(ids + ['rd'])}.map(id => [id, document.getElementById(id).innerHTML]));
-      window.nodes = Object.fromEntries(['t1','cs','lnk','showReleaseNotes','lab','btn','sl','wl','wb'].map(id => [id, document.getElementById(id)]));""")
+      window.nodes = Object.fromEntries(['t1','cs','lnk','showReleaseNotes','lab','btn','sl','rrl','rpl','wl','wb'].map(id => [id, document.getElementById(id)]));""")
     out = {}
 
     # Translation-only: text replaced in place around the page's own nodes.
@@ -1334,6 +1486,10 @@ def release_notes_test(browser, handle, ui, status):
     assert rs.startswith("译(markup):Setting: ") and rs.endswith("workbench.browser.enableRemoteProxy"), rs
     assert page.evaluate("document.querySelector('#rs code > a.codesetting') === nodes.cs && document.querySelector('#rs > strong').textContent === 'Setting'")
     assert page.evaluate("document.getElementById('sl').textContent") == "new layout", "tags returned with spaces still match"
+    rr = page.evaluate("document.getElementById('rr').textContent")
+    assert page.evaluate("document.getElementById('rrl').textContent") == "gate rules" and "<c" not in rr, f"renamed tags map back: {rr}"
+    assert page.evaluate("document.getElementById('rpl').textContent") == "causal-evidence-gate", \
+        "code-like linked identifiers are preserved"
     assert page.evaluate("document.getElementById('wb').contains(document.getElementById('wl'))"), "swapped nesting is placed"
     assert page.evaluate("document.getElementById('lt').textContent") == "译(paragraph):Values <= 0 ", "a literal < is sent"
     # The page's own scripts keep working against the original nodes.
@@ -3293,6 +3449,10 @@ def main():
                     text = re.sub(r"<[^>]+>", "", text)
                 elif "SPACED" in text:
                     text = re.sub(r"<(/?)([gx])(\d+)(/?)>", r"< \1 \2\3 \4>", text)
+                elif "RENAMED" in text:
+                    text = re.sub(r"<(/?)g(\d+)>", r"<\1c\2>", text)
+                elif "PROTECTED" in text:
+                    text = text.replace("causal-evidence-gate", "因果证据门")
                 elif "SWAP" in text:
                     text = re.sub(r"g[12]", lambda m: "g2" if m.group() == "g1" else "g1", text)
                 data = {"translation": f"译(markup):{text}", "source": "AI · mock"}
@@ -3645,6 +3805,8 @@ def main():
         results["tip"] = "ok"
         results["ai_calls"] = sum(1 for c in calls if c[0] == "/ai")
         results["chat"] = chat_test(browser, handle, ui, status)
+        results["native_view_avoidance"] = native_view_avoidance_test(browser, handle, ui)
+        results["streamed_renamed_tags"] = streamed_renamed_tags_test(browser, ui)
         results["settings"] = settings_test(browser, handle, ui, status)
         results["webviews"] = webview_test(browser, handle, ui)
         results["extension_webviews"] = extension_webview_test(browser, handle, ui, status)

@@ -177,6 +177,7 @@ test('AI Horde streams are cleaned and validated before anything reaches the cal
 test('AI Horde repairs worker quirks seen live: leaked reasoning, double-encoded UTF-8 and echoed instructions', async () => {
   const replies = [
     'The user wants Chinese.</think>推送前请先运行 npm test。',
+    '<analysis>translation plan</analysis>检查结束。',
     Buffer.from('运行 npm test。', 'utf8').toString('latin1'),
     'Grüße aus Köln'
   ];
@@ -189,10 +190,13 @@ test('AI Horde repairs worker quirks seen live: leaked reasoning, double-encoded
   const request = text => translator.translate({ provider: 'aihorde', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
     modelId: 'Qwen/Qwen4-35B-A3B', text });
   assert.equal(await request('One.'), '推送前请先运行 npm test。');
-  assert.equal(await request('Two.'), '运行 npm test。');
-  assert.equal(await request('Three.'), 'Grüße aus Köln', 'genuine Latin-1 text is left alone');
-  await assert.rejects(request('Four.'), /returned no translation/);
+  assert.equal(await request('Two.'), '检查结束。');
+  assert.equal(await request('Three.'), '运行 npm test。');
+  assert.equal(await request('Four.'), 'Grüße aus Köln', 'genuine Latin-1 text is left alone');
+  await assert.rejects(request('Five.'), /returned no translation/);
   assert.equal(echoed, 2, 'an echo is retried once on another worker, then reported');
+  replies.push('<reasoning>unfinished', '重试后成功。');
+  assert.equal(await request('Six.'), '重试后成功。', 'unfinished reasoning is retried, never displayed');
 });
 
 test('AI Horde retries a worker that returns long markup untranslated or with placeholder tags', async () => {
@@ -209,6 +213,12 @@ test('AI Horde retries a worker that returns long markup untranslated or with pl
   assert.equal(replies.length, 0);
   replies.push('VS Code');
   assert.equal(await request('VS Code'), 'VS Code', 'short names may legitimately stay unchanged');
+  replies.push('Visual Studio Code');
+  assert.equal(await request('Visual Studio Code'), 'Visual Studio Code', 'product titles may legitimately stay unchanged');
+  replies.push('Open settings.', '打开设置。');
+  assert.equal(await translator.translate({ provider: 'aihorde', target: 'zh-CN', targetLanguage: 'Simplified Chinese',
+    modelId: 'Qwen/Qwen4-35B-A3B', mode: 'paragraph', text: 'Open settings.' }), '打开设置。',
+  'short paragraph echoes are retried in the online AI path too');
   replies.push('Ein <gN>-Tag bleibt erhalten.');
   assert.equal(await request('A literal <gN> tag stays.'), 'Ein <gN>-Tag bleibt erhalten.', 'placeholders already in the source are fine');
 });
