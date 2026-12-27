@@ -9,6 +9,7 @@ const { PROVIDERS, buildPrompt, isEcho, unwrapModelText, repairMarkupTags, model
 const { ONLINE_PROVIDERS, ONLINE_LANGUAGES, OnlineTranslator } = require('./online');
 const { SettingsPanel } = require('./panel');
 const { compareVersions, createBridge, PORT, PORTS } = require('./bridge');
+const { createSpeechPlayer } = require('./speech');
 const { applyPatch, restorePatch, inspectInstallation, withPatchLock, patchConfig, patchedAfter, pruneStaleStates, runtimeModule } = require('./patcher');
 let runtimeUi;
 const runtimeSource = () => (runtimeUi ||= require('./ui').toString());
@@ -1096,6 +1097,7 @@ async function activate(context) {
     }
     return { found: false, word: text.trim(), unavailable: true, language: 'de' };
   }
+  const speechEnabled = () => config().get('speech.enabled', true) === true;
   // Everything the injected UI needs; it polls /status, so changes apply without a reload.
   const runtimeSettings = () => {
     const surfaces = config().get('surfaces', {}) || {};
@@ -1105,6 +1107,7 @@ async function activate(context) {
       uiLanguage: uiLanguage(),
       fullPageMode: config().get('fullPage.mode', 'translationOnly'),
       autoAI: config().get('ai.autoTranslate', true),
+      speechEnabled: speechEnabled(),
       translationEngine: translationEngine(),
       onlineProvider: onlineProvider(),
       onlineModelId: onlineModel(),
@@ -1391,8 +1394,12 @@ async function activate(context) {
   }
   let movedBridge;
   const frozenOwner = createFrozenDetector();
+  const speech = createSpeechPlayer();
+  context.subscriptions.push(speech);
   const bridgeOptions = (port = bridgePort, epoch = bridgeEpoch) => ({
     token, port, epoch, instance, dictionary: { lookup: lookupAny }, translate, vocabulary,
+    // A popup may still have the previous setting until its next status refresh.
+    speak: (text, lang, signal) => speechEnabled() ? speech.speak(text, lang, signal) : { cancelled: true },
     getRuntime: () => runtimeModule(downloadableRuntime()),
     onRevokeOnline: revokeOnline,
     onAuthorizeOnline: authorizeOnline,
@@ -2108,6 +2115,7 @@ async function activate(context) {
       languages: Object.keys(LANGUAGES).map((code, index) => ({ code, label: languageLabels[index] || code })),
       fullPageMode: config().get('fullPage.mode', 'translationOnly'),
       autoAI: config().get('ai.autoTranslate', true),
+      speechEnabled: speechEnabled(),
       translationEngine: translationEngine(),
       onlineProvider: onlineProvider(),
       onlineModelId: onlineModel(),
@@ -2211,7 +2219,7 @@ async function activate(context) {
       panel.refresh();
     }
   }
-  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|notifications\.releaseNotes|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape|hoverThreshold))$/;
+  const PANEL_KEYS = /^(targetLanguage|translation\.engine|online\.(provider|modelId|sourceLanguage)|fullPage\.mode|speech\.enabled|ai\.(autoTranslate|provider|modelId|apiModel|baseUrl)|notifications\.releaseNotes|surfaces\.\w+|shortcuts\.(paragraph|fullPage)|dot\.(size|color|borderWidth|borderColor|opacity|shape|hoverThreshold))$/;
   panel = new SettingsPanel(context, {
     state: panelState,
     initialState: initialPanelState,
@@ -2219,7 +2227,7 @@ async function activate(context) {
     visibilityChanged: visible => { if (!visible) prompts.dismiss('panel-hidden'); },
     update: async (key, value) => {
       if (!PANEL_KEYS.test(key)) throw new Error(`Unsupported setting: ${key}`);
-      const choices = { 'translation.engine': ['ai', 'online', 'offline'], 'online.provider': Object.keys(ONLINE_PROVIDERS),
+      const choices = { 'speech.enabled': [true, false], 'translation.engine': ['ai', 'online', 'offline'], 'online.provider': Object.keys(ONLINE_PROVIDERS),
         'online.sourceLanguage': ['auto', ...ONLINE_LANGUAGES] };
       if (choices[key] && !choices[key].includes(value)) throw new Error(`Invalid value for ${key}`);
       if (key === 'online.modelId' && value && !hordeModels.models.some(model => model.id === value)) {
@@ -2307,6 +2315,8 @@ async function activate(context) {
     vscode.window.registerWebviewViewProvider(SettingsPanel.viewType, panel, { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration(SECTION)) return;
+      if ((event.affectsConfiguration(SECTION + '.integration.enabled') && !config().get('integration.enabled', false)) ||
+          (event.affectsConfiguration(SECTION + '.speech.enabled') && !speechEnabled())) speech.stop();
       if (['translation.engine', 'ai.provider', 'online.provider'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) prompts.dismiss('settings-changed');
       if ((event.affectsConfiguration(`${SECTION}.ai.apiModel`) || event.affectsConfiguration(`${SECTION}.ai.baseUrl`))) saveAiProfile(aiProvider()).catch(logError);
       if (['translation.engine', 'online', 'targetLanguage'].some(key => event.affectsConfiguration(`${SECTION}.${key}`))) cancelOnline();

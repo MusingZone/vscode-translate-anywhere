@@ -527,6 +527,13 @@
           "order": 7,
           "markdownDescription": "%config.ai.autoTranslate%"
         },
+        "translateAnywhere.speech.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "order": 7.1,
+          "markdownDescription": "%config.speech.enabled%"
+        },
         "translateAnywhere.feedback.problemBadge": {
           "type": "boolean",
           "default": true,

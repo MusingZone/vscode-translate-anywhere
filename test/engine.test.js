@@ -151,6 +151,7 @@ async function activate(options = {}) {
   });
   const mocks = {
     vscode,
+    ...(options.speech ? { './speech': { createSpeechPlayer: () => options.speech } } : {}),
     './providers': {
       ...providers,
       translateWithProvider: args => providers.translateWithProvider({ ...args, fetchImpl: h.nextResponse })
@@ -225,6 +226,31 @@ test('sidebar registration keeps its webview context while hidden', async () => 
   try {
     assert.equal(h.webviewRegistration.id, 'translateAnywhere.panel');
     assert.equal(h.webviewRegistration.options.webviewOptions.retainContextWhenHidden, true);
+  } finally { h.dispose(); }
+});
+
+test('speech defaults on and disabling it stops playback and blocks stale popup requests', async () => {
+  const calls = [];
+  const h = await activate({ speech: {
+    speak(text) { calls.push(text); return { cancelled: false }; },
+    stop() { calls.push('stop'); },
+    dispose() { this.stop(); }
+  } });
+  try {
+    const { bridge, panelApi } = h;
+    assert.equal((await panelApi.state()).speechEnabled, true);
+    assert.equal(bridge.getStatus().settings.speechEnabled, true);
+    await bridge.speak('first');
+    await assert.rejects(panelApi.update('speech.enabled', 'false'), /Invalid value/);
+    await panelApi.update('speech.enabled', false);
+    h.changed('speech.enabled');
+    assert.equal((await panelApi.state()).speechEnabled, false);
+    assert.equal(bridge.getStatus().settings.speechEnabled, false);
+    assert.equal((await bridge.speak('blocked')).cancelled, true);
+    await panelApi.update('speech.enabled', true);
+    h.changed('speech.enabled');
+    await bridge.speak('second');
+    assert.deepEqual(calls, ['first', 'stop', 'second']);
   } finally { h.dispose(); }
 });
 

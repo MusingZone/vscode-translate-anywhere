@@ -5,7 +5,7 @@ function installBrowserRelay(root, config, pageRuntime) {
   'use strict';
   if (root.__imtBrowserRelayInstalled) return;
   root.__imtBrowserRelayInstalled = true;
-  const allowed = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/panel']);
+  const allowed = new Set(['/status', '/lookup', '/ai', '/speak', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/panel']);
   const instances = new Map();
   const opening = new Map();
   let services;
@@ -150,7 +150,7 @@ function installBrowserRelay(root, config, pageRuntime) {
           reader = undefined;
           firstChunk = undefined;
           responseBytes = undefined;
-          const timeout = url.pathname === '/ai' ? streamTimeoutMs : requestTimeoutMs;
+          const timeout = url.pathname === '/speak' ? 310000 : url.pathname === '/ai' ? streamTimeoutMs : requestTimeoutMs;
           const signal = AbortSignal.any([request.controller.signal, AbortSignal.timeout(timeout)]);
           response = await root.fetch(activeEndpoint + url.pathname, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },

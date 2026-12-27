@@ -19,6 +19,7 @@ Select text and hover the red dot, or use a shortcut to translate a paragraph or
 ## Features
 
 - **Select & hover:** select text, then hover the red dot. Words use the offline dictionary when available; other text uses the selected engine. Click ☆ to save an entry to your vocabulary book.
+- **Read aloud** — Click the speaker next to the original or the translation. Click again to stop, or press **Esc** to close the popup. To hide both buttons and stop playback, turn off **Enable read-aloud buttons in the selection popup** under **Translation**. Playback uses local voices through Windows System.Speech, macOS `say` or Linux `espeak-ng` / `espeak`. Reading aloud makes no additional translation or cloud requests.
 - **Paragraph translation:** point at a paragraph and press **Alt+Z**; press again to remove the translation.
 - **Full-page translation:** press **Alt+W** to translate the conversation, preview or page you are reading; press again to restore it. Show the translation only or both languages.
 - **Other extensions too:** translate extension webviews, including dashboards, sidebar views and custom editors. Selectable PDF text can be looked up; invisible text layers are not translated in place.

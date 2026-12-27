@@ -882,6 +882,71 @@ def stale_version_warning_test(browser, ui):
     return "same-version hash mismatch stays quiet; a real package mismatch warns, but a verified runtime hot swap does not"
 
 
+def speech_test(browser, ui):
+    page = browser.new_page(viewport={"width": 800, "height": 600})
+    page.set_default_timeout(4000)
+    page.route("**/*", lambda route: route.fulfill(
+        status=200, content_type="text/html", body="<p id='word'>Hello</p><p id='other'>World</p>"))
+    adapter = """async (url, opts) => {
+      const route = new URL(url).pathname;
+      if (route === '/status') return Response.json({enabled:true,settings:{
+        targetLanguage:'zh-CN',uiLanguage:'zh',translationEngine:'offline',surfaces:{browser:true},
+        speechEnabled:window.speechEnabled
+      }});
+      if (route === '/lookup') return Response.json({found:true,translation:'你好',source:'test'});
+      if (route === '/speak') {
+        window.reads.push(JSON.parse(opts.body));
+        if (window.noVoice) return Response.json({error:'unavailable'}, {status:503});
+        return new Promise((resolve,reject) => {
+          window.finishReading = () => resolve(Response.json({cancelled:false}));
+          opts.signal.addEventListener('abort', () => { window.stops++; reject(opts.signal.reason); });
+        });
+      }
+      return Response.json({});
+    }"""
+    page.add_init_script(f"""window.reads=[]; window.stops=0;
+      ({ui})({json.dumps({'endpoint': ORIGIN, 'browser': True})},{adapter});""")
+    page.goto(ORIGIN + "/speech")
+    page.wait_for_timeout(150)
+    select_text(page, "word")
+    page.locator(".imt-dot").hover()
+    original = page.get_by_role("button", name="朗读原文")
+    translation = page.get_by_role("button", name="朗读译文")
+    stop = page.get_by_role("button", name="停止朗读")
+    translation.wait_for()
+    original.evaluate("el => el.click()")
+    assert page.evaluate("window.reads.length") == 0, "only users can start speech"
+    original.click()
+    stop.wait_for()
+    translation.click()
+    assert page.evaluate("window.reads") == [{"text": "Hello", "lang": "en"}, {"text": "你好", "lang": "zh-CN"}]
+    assert page.evaluate("window.stops") == 1
+    stop.click()
+    translation.wait_for()
+    assert page.evaluate("window.stops") == 2
+    original.click()
+    page.evaluate("window.finishReading()")
+    original.wait_for()
+    translation.click()
+    page.evaluate("window.speechEnabled=false; window.dispatchEvent(new Event('focus'))")
+    page.wait_for_function("window.stops === 3")
+    assert not page.is_visible(".imt-read-original") and not page.is_visible(".imt-read-translation")
+    assert page.locator(".imt-panel p").inner_text() == "你好"
+    page.evaluate("window.speechEnabled=true; window.dispatchEvent(new Event('focus'))")
+    translation.wait_for()
+    original.click()
+    page.keyboard.press("Escape")
+    page.wait_for_function("window.stops === 4")
+    page.evaluate("window.noVoice=true")
+    select_text(page, "other")
+    page.locator(".imt-dot").hover()
+    original.click()
+    page.locator(".imt-toast").filter(has_text="无法朗读").wait_for()
+    assert page.locator(".imt-panel p").inner_text() == "你好"
+    page.close()
+    return "local speech starts on demand, switches, stops and recovers from unavailable voices"
+
+
 def lookup_retry_recovery_test(browser, ui):
     page = browser.new_page(viewport={"width": 900, "height": 600})
     page.route("**/*", lambda route: route.fulfill(
@@ -3850,6 +3915,7 @@ def main():
         results["browser_bridge_recovery"] = browser_bridge_recovery_test(browser, ui)
         results["stale_version_warning"] = stale_version_warning_test(browser, ui)
         results["lookup_retry_recovery"] = lookup_retry_recovery_test(browser, ui)
+        results["speech"] = speech_test(browser, ui)
         results["error_report_link"] = error_report_link_test(browser, ui)
         results["dictionary_loading"] = dictionary_loading_test(browser, ui)
         results["dictionary_result_state"] = dictionary_result_state_test(browser, ui)
