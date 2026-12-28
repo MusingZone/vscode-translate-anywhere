@@ -555,12 +555,14 @@ async function activate(context) {
       const controller = new AbortController();
       onlineRequests.add(controller);
       let translation;
+      let sourceLanguage;
       try {
         translation = await onlineTranslator.translate({
           provider: id, text, source: config().get('online.sourceLanguage', 'auto'), target: targetLanguage(),
           targetLanguage: LANGUAGES[targetLanguage()], modelId: onlineModel(), mode,
           email: id === 'mymemory' ? await context.secrets.get(myMemoryEmailSecret) || '' : '',
-          signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, onDelta
+          signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal, onDelta,
+          onDetectedLanguage: language => { sourceLanguage = language; }
         });
       } finally { onlineRequests.delete(controller); }
       const elapsed = ((Date.now() - started) / 1000).toFixed(1);
@@ -569,7 +571,10 @@ async function activate(context) {
         ? L(` · ${onlineModel() || 'best available model'}`, ` · ${onlineModel() || '最佳可用模型'}`,
           ` · ${onlineModel() || 'bestes verfügbares Modell'}`)
         : '';
-      return { translation, source: `${ONLINE_PROVIDERS[id].label}${model} · ${elapsed}s` };
+      return {
+        translation, source: `${ONLINE_PROVIDERS[id].label}${model} · ${elapsed}s`,
+        ...(sourceLanguage ? { sourceLanguage } : {})
+      };
     }
     if (selectedEngine !== 'ai') throw new Error(`Unknown translation engine: ${selectedEngine}`);
     const providerId = aiProvider();
@@ -1367,6 +1372,7 @@ async function activate(context) {
     if (!server || (comparison <= 0 && !sameVersionNewerBuild)) return false;
     const old = server;
     server = undefined;
+    speech.stop();
     sharedBridge = true;
     releaseDictionaries();
     output.appendLine(`Handing the local bridge to a window running version ${requester.version}.`);
@@ -1399,7 +1405,8 @@ async function activate(context) {
   const bridgeOptions = (port = bridgePort, epoch = bridgeEpoch) => ({
     token, port, epoch, instance, dictionary: { lookup: lookupAny }, translate, vocabulary,
     // A popup may still have the previous setting until its next status refresh.
-    speak: (text, lang, signal) => speechEnabled() ? speech.speak(text, lang, signal) : { cancelled: true },
+    speak: (text, lang, signal) => server && speechEnabled()
+      ? speech.speak(text, lang, signal) : { cancelled: true },
     getRuntime: () => runtimeModule(downloadableRuntime()),
     onRevokeOnline: revokeOnline,
     onAuthorizeOnline: authorizeOnline,
@@ -1525,6 +1532,7 @@ async function activate(context) {
       movedBridge = { port: owner.port };
       const old = server;
       server = undefined;
+      speech.stop();
       sharedBridge = true;
       releaseDictionaries();
       setTimeout(() => old.close(), 25);

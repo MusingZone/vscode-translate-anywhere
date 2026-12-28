@@ -3,7 +3,7 @@ const { execFile } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 
-// The script is constant. Both fields arrive as UTF-8 JSON on stdin, never as PowerShell source.
+// The script is constant. Text and optional language arrive as UTF-8 JSON on stdin, never as PowerShell source.
 const WINDOWS_SPEECH = `
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -11,14 +11,16 @@ $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
 Add-Type -AssemblyName System.Speech
 $speaker = New-Object System.Speech.Synthesis.SpeechSynthesizer
 try {
-  $voices = $speaker.GetInstalledVoices() | Where-Object Enabled | ForEach-Object VoiceInfo
-  $voice = $voices | Where-Object { $_.Culture.Name -eq $request.lang } | Select-Object -First 1
-  if (!$voice) {
-    $language = $request.lang.Split('-')[0]
-    $voice = $voices | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq $language } | Select-Object -First 1
+  if ($request.lang) {
+    $voices = $speaker.GetInstalledVoices() | Where-Object Enabled | ForEach-Object VoiceInfo
+    $voice = $voices | Where-Object { $_.Culture.Name -eq $request.lang } | Select-Object -First 1
+    if (!$voice) {
+      $language = $request.lang.Split('-')[0]
+      $voice = $voices | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq $language } | Select-Object -First 1
+    }
+    if (!$voice) { exit 2 }
+    $speaker.SelectVoice($voice.Name)
   }
-  if (!$voice) { exit 2 }
-  $speaker.SelectVoice($voice.Name)
   $speaker.Speak($request.text)
 } finally { $speaker.Dispose() }
 `;
@@ -36,18 +38,25 @@ async function play(text, lang, signal) {
     return run(shell, ['-NoLogo', '-NonInteractive', '-NoProfile', '-Command', WINDOWS_SPEECH], JSON.stringify({ text, lang }));
   }
   if (process.platform === 'darwin') {
-    const voices = await run('/usr/bin/say', ['-v', '?']);
-    const entries = voices.split('\n').map(line => /^(.+?)\s+([a-z]{2}_[A-Z]{2})\s+#/.exec(line)).filter(Boolean);
-    const voice = entries.find(m => m[2] === lang.replace('-', '_')) || entries.find(m => m[2].startsWith(lang.split('-')[0] + '_'));
-    if (!voice) throw new Error('No matching system voice');
+    let voice;
+    if (lang) {
+      const voices = await run('/usr/bin/say', ['-v', '?']);
+      const entries = voices.split('\n').map(line => /^(.+?)\s+([a-z]{2}_[A-Z]{2})\s+#/.exec(line)).filter(Boolean);
+      voice = entries.find(m => m[2] === lang.replace('-', '_')) ||
+        entries.find(m => m[2].startsWith(lang.split('-')[0] + '_'));
+      if (!voice) throw new Error('No matching system voice');
+    }
     signal.throwIfAborted();
     // Prevent embedded speech commands in selected text.
-    return run('/usr/bin/say', ['-v', voice[1]], text.replace(/\[{2,}/g, ' '));
+    return run('/usr/bin/say', voice ? ['-v', voice[1]] : [], text.replace(/\[{2,}/g, ' '));
   }
   if (process.platform === 'linux') {
     const file = existsSync('/usr/bin/espeak-ng') ? '/usr/bin/espeak-ng' : '/usr/bin/espeak';
-    const language = lang.split('-')[0];
-    return run(file, ['-b', '1', '-v', language === 'zh' && file.endsWith('-ng') ? 'cmn' : language, '--stdin'], text);
+    const language = lang?.split('-')[0];
+    const args = ['-b', '1'];
+    if (language) args.push('-v', language === 'zh' && file.endsWith('-ng') ? 'cmn' : language);
+    args.push('--stdin');
+    return run(file, args, text);
   }
   throw new Error('System speech unavailable');
 }

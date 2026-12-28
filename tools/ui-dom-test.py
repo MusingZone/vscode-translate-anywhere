@@ -886,14 +886,26 @@ def speech_test(browser, ui):
     page = browser.new_page(viewport={"width": 800, "height": 600})
     page.set_default_timeout(4000)
     page.route("**/*", lambda route: route.fulfill(
-        status=200, content_type="text/html", body="<p id='word'>Hello</p><p id='other'>World</p>"))
+        status=200, content_type="text/html",
+        body="<meta charset='utf-8'><p id='word'>Hello</p><p id='other'>World</p>"
+             "<p id='fr'>Bonjour, comment allez-vous ?</p>"
+             "<p id='es'>Hola, ¿cómo estás?</p><p id='latin'>Configure the server</p>"
+             "<p id='unknown'>Καλημέρα</p>"))
     adapter = """async (url, opts) => {
       const route = new URL(url).pathname;
       if (route === '/status') return Response.json({enabled:true,settings:{
-        targetLanguage:'zh-CN',uiLanguage:'zh',translationEngine:'offline',surfaces:{browser:true},
+        targetLanguage:'zh-CN',uiLanguage:'zh',translationEngine:window.translationEngine || 'offline',
+        onlineProvider:window.onlineProvider || 'google',onlineSourceLanguage:window.onlineSourceLanguage || 'auto',
+        surfaces:{browser:true},
         speechEnabled:window.speechEnabled
       }});
-      if (route === '/lookup') return Response.json({found:true,translation:'你好',source:'test'});
+      if (route === '/lookup') return Response.json(window.translationEngine === 'online'
+        ? {found:false} : {found:true,translation:'你好',source:'test'});
+      if (route === '/ai') {
+        const result = {translation:'已翻译',source:'test'};
+        if (window.detectedLanguage) result.sourceLanguage = window.detectedLanguage;
+        return Response.json(result);
+      }
       if (route === '/speak') {
         window.reads.push(JSON.parse(opts.body));
         if (window.noVoice) return Response.json({error:'unavailable'}, {status:503});
@@ -943,8 +955,56 @@ def speech_test(browser, ui):
     original.click()
     page.locator(".imt-toast").filter(has_text="无法朗读").wait_for()
     assert page.locator(".imt-panel p").inner_text() == "你好"
+    page.evaluate("""() => {
+      window.noVoice = false;
+      window.translationEngine = 'online';
+      window.onlineProvider = 'google';
+      window.onlineSourceLanguage = 'auto';
+      window.detectedLanguage = 'fr';
+      window.dispatchEvent(new Event('focus'));
+    }""")
+    page.wait_for_timeout(150)
+    select_text(page, "fr")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === '已翻译'")
+    page.locator(".imt-read-original").click()
+    page.wait_for_function("window.reads.at(-1)?.text.includes('Bonjour')")
+    assert page.evaluate("window.reads.at(-1)") == {"text": "Bonjour, comment allez-vous ?", "lang": "fr"}
+    page.evaluate("window.finishReading()")
+    page.keyboard.press("Escape")
+    page.evaluate("""() => {
+      window.onlineProvider = 'aihorde';
+      window.onlineSourceLanguage = 'en';
+      window.detectedLanguage = '';
+      getSelection().removeAllRanges();
+      window.dispatchEvent(new Event('focus'));
+    }""")
+    page.wait_for_timeout(150)
+    select_text(page, "es")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === '已翻译'")
+    page.locator(".imt-read-original").click()
+    page.wait_for_function("window.reads.at(-1)?.text.startsWith('Hola')")
+    assert page.evaluate("window.reads.at(-1)") == {"text": "Hola, ¿cómo estás?", "lang": "es"}
+    page.evaluate("window.finishReading()")
+    page.keyboard.press("Escape")
+    select_text(page, "latin")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === '已翻译'")
+    page.locator(".imt-read-original").click()
+    page.wait_for_function("window.reads.at(-1)?.text === 'Configure the server'")
+    assert page.evaluate("window.reads.at(-1)") == {"text": "Configure the server", "lang": "en"}
+    page.evaluate("window.finishReading()")
+    page.keyboard.press("Escape")
+    select_text(page, "unknown")
+    page.locator(".imt-dot").hover()
+    page.wait_for_function("document.querySelector('.imt-panel p').textContent === '已翻译'")
+    page.locator(".imt-read-original").click()
+    page.wait_for_function("window.reads.at(-1)?.text === 'Καλημέρα'")
+    assert page.evaluate("Object.hasOwn(window.reads.at(-1), 'lang')") is False
+    page.evaluate("window.finishReading()")
     page.close()
-    return "local speech starts on demand, switches, stops and recovers from unavailable voices"
+    return "local speech uses provider/detected language, ignores stale AI Horde source, keeps English for unclear Latin text and otherwise uses the system voice"
 
 
 def lookup_retry_recovery_test(browser, ui):

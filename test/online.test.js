@@ -58,6 +58,31 @@ test('Google uses fixed HTTPS endpoint, no credentials, and joins response segme
   assert.deepEqual(deltas, ['你好世界。']);
 });
 
+test('online auto detection reaches callers and survives memory-cache hits', async () => {
+  const detected = [];
+  const translator = new OnlineTranslator({ fetchImpl: async () =>
+    json([[['Bonjour', 'bonjour']], null, 'fr'])
+  });
+  const request = () => translator.translate({
+    ...options, text: 'bonjour', onDetectedLanguage: language => detected.push(language)
+  });
+  assert.equal(await request(), 'Bonjour');
+  assert.equal(await request(), 'Bonjour');
+  assert.deepEqual(detected, ['fr', 'fr']);
+
+  const myMemoryDetected = [];
+  const myMemory = new OnlineTranslator({ fetchImpl: async () => json({
+    responseStatus: 200, responseData: {
+      translatedText: 'hola', detectedLanguage: 'es'
+    }
+  }) });
+  await myMemory.translate({
+    ...options, provider: 'mymemory', text: 'Hola',
+    onDetectedLanguage: language => myMemoryDetected.push(language)
+  });
+  assert.deepEqual(myMemoryDetected, ['es']);
+});
+
 test('MyMemory uses Autodetect for an automatic source and splits long multibyte paragraphs without losing whitespace', async () => {
   let calls = 0;
   let pair = 'zh-CN|de';

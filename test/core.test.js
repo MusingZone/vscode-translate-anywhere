@@ -1135,6 +1135,11 @@ test('speech bridge validates requests, keeps engine errors private and stops on
     assert.equal(calls.length, 0);
     assert.deepEqual(await (await send('你好', 'zh-CN')).json(), { cancelled: false });
     assert.deepEqual(calls, [{ text: '你好', lang: 'zh-CN' }]);
+    assert.deepEqual(await (await send('system default', undefined)).json(), { cancelled: false });
+    assert.deepEqual(calls, [
+      { text: '你好', lang: 'zh-CN' },
+      { text: 'system default', lang: undefined }
+    ]);
     const failed = await send('private', 'en');
     assert.equal(failed.status, 503);
     assert.doesNotMatch(await failed.text(), /private/);

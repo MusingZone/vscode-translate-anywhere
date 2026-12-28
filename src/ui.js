@@ -280,17 +280,57 @@ function immersiveUI(config, transport, host) {
     const ratio = words.filter(word => GERMAN_WORDS.has(word)).length / words.length;
     return ratio >= 0.12 || (ratio >= 0.06 && /[äöüß]/i.test(context));
   }
-  function originalSpeechLanguage(text, german) {
-    const source = settings.onlineSourceLanguage;
-    if (settings.translationEngine === 'online' && source && source !== 'auto') return source;
+  function canonicalSpeechLanguage(value) {
+    if (typeof value !== 'string') return undefined;
+    const code = value.trim().replace(/_/g, '-').toLowerCase();
+    if (!code) return undefined;
+    if (code === 'zh' || code === 'zh-hans' || code === 'cmn' || code.startsWith('zh-cn')) return 'zh-CN';
+    if (code === 'zh-hant' || code.startsWith('zh-tw') || code === 'yue') return 'zh-TW';
+    const languages = ['en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'uk',
+      'ar', 'hi', 'vi', 'th', 'id', 'tr', 'pl', 'nl'];
+    return languages.find(language => language.toLowerCase() === code) ||
+      languages.find(language => language.toLowerCase() === code.split('-')[0]);
+  }
+  function inferOriginalSpeechLanguage(text, german) {
     if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja';
     if (/\p{Script=Hangul}/u.test(text)) return 'ko';
-    if (/\p{Script=Han}/u.test(text)) return 'zh-CN';
+    if (/\p{Script=Han}/u.test(text)) return /[體臺灣國語這裡著們後裡與為]/u.test(text) ? 'zh-TW' : 'zh-CN';
     if (/\p{Script=Arabic}/u.test(text)) return 'ar';
     if (/\p{Script=Cyrillic}/u.test(text)) return /[іїєґ]/i.test(text) ? 'uk' : 'ru';
     if (/\p{Script=Devanagari}/u.test(text)) return 'hi';
     if (/\p{Script=Thai}/u.test(text)) return 'th';
-    return german ? 'de' : 'en';
+    if (german) return 'de';
+    const normalized = text.normalize('NFC').toLowerCase();
+    const words = normalized.match(/\p{L}+/gu) || [];
+    const cues = {
+      vi: [[/[ăâđêôơư]/giu, 3], new Set(['xin', 'chào', 'cảm', 'ơn', 'không', 'tiếng', 'bạn', 'việt', 'vui', 'là', 'một'])],
+      tr: [[/[ğış]/giu, 3], new Set(['merhaba', 'teşekkür', 'ediyorum', 'günaydın', 'iyi', 'ben', 'bir', 'için'])],
+      pl: [[/[ąćęłńśźż]/giu, 3], new Set(['dzień', 'dobry', 'cześć', 'dziękuję', 'jestem', 'nie', 'proszę', 'jak'])],
+      pt: [[/[ãõ]/giu, 3], new Set(['olá', 'obrigado', 'obrigada', 'você', 'vocês', 'como', 'está', 'muito', 'não'])],
+      es: [[/[ñ¿¡]/giu, 3], new Set(['hola', 'cómo', 'gracias', 'usted', 'buenos', 'buenas', 'donde', 'dónde', 'estás'])],
+      de: [[/[äöüß]/giu, 3], new Set(['hallo', 'guten', 'danke', 'bitte', 'nicht', 'ich', 'eine', 'einen', 'der', 'die', 'das', 'und', 'ist'])],
+      fr: [[/[œæ]/giu, 3], new Set(['bonjour', 'merci', 'comment', 'allez', 'vous', 'avec', 'pourquoi', 'français', 'salut', 'suis', 'est', 'une', 'des'])],
+      it: [new Set(['ciao', 'grazie', 'come', 'stai', 'buongiorno', 'perché', 'questo', 'questa', 'sono', 'non', 'una'])],
+      nl: [new Set(['hallo', 'dank', 'goedemorgen', 'goedemiddag', 'waar', 'waarom', 'niet', 'een', 'het', 'zijn'])],
+      id: [new Set(['halo', 'terima', 'kasih', 'selamat', 'bagaimana', 'kenapa', 'tidak', 'dengan', 'untuk', 'anda', 'saya'])],
+      en: [new Set(['hello', 'thanks', 'thank', 'please', 'world', 'this', 'that', 'with', 'from', 'your', 'you', 'are'])]
+    };
+    const scores = Object.entries(cues).map(([language, cuesForLanguage]) => [
+      language,
+      cuesForLanguage.reduce((score, cue) => score +
+        (cue instanceof Set ? words.filter(word => cue.has(word)).length * 3
+          : (normalized.match(cue[0]) || []).length * cue[1]), 0)
+    ]).sort((a, b) => b[1] - a[1]);
+    if (scores[0][1] >= 3 && scores[0][1] > (scores[1]?.[1] || 0)) return scores[0][0];
+    // Unclear Latin text is most often English; the system default voice may be Chinese.
+    return /\p{Script=Latin}/u.test(text) ? 'en' : undefined;
+  }
+  function originalSpeechLanguage(text, german, detectedLanguage) {
+    const detected = canonicalSpeechLanguage(detectedLanguage);
+    if (detected) return detected;
+    const source = canonicalSpeechLanguage(settings.onlineSourceLanguage);
+    if (settings.translationEngine === 'online' && settings.onlineProvider !== 'aihorde' && source) return source;
+    return inferOriginalSpeechLanguage(text, german);
   }
   function applyStatus(data) {
     disabled = !data.enabled;
@@ -760,7 +800,8 @@ function immersiveUI(config, transport, host) {
     let aiController;
     let aiStartedFor = -1;
     let haveTranslation = false;
-    let originalLanguage = 'en';
+    let originalLanguage;
+    let originalGerman = false;
     let playback;
     function labelSpeech(button) {
       const playing = playback?.button === button;
@@ -1011,7 +1052,7 @@ function immersiveUI(config, transport, host) {
           .catch(() => {});
       }
       // Prefetch only the local dictionaries, never the AI model: English → Chinese (ECDICT) and German → Chinese (HanDeDict).
-      const german = looksGerman(selected, selection);
+      const german = originalGerman = looksGerman(selected, selection);
       originalLanguage = originalSpeechLanguage(selected, german);
       const key = (german ? 'de:' : 'en:') + selected.toLowerCase();
       const dictionary = /^zh/i.test(settings.targetLanguage) && selected.length <= 64;
@@ -1299,6 +1340,7 @@ function immersiveUI(config, transport, host) {
         });
         if (revision !== id) return;
         setResult(data.translation);
+        originalLanguage = originalSpeechLanguage(selected, originalGerman, data.sourceLanguage);
         haveTranslation = true;
         updateSpeechControls();
         clearErrorReport();

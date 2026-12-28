@@ -141,7 +141,8 @@ function createBridge({ token, dictionary, translate, speak, vocabulary, isEnabl
       }
       if (typeof body?.text !== 'string' || !body.text.trim() || body.text.length > 1200) return reply(400, { error: 'Select between 1 and 1200 characters' });
       if (route === '/speak') {
-        if (req.method !== 'POST' || typeof body.lang !== 'string' || !/^[a-z]{2}(-[A-Z]{2})?$/.test(body.lang)) {
+        if (req.method !== 'POST' || (body.lang !== undefined &&
+            (typeof body.lang !== 'string' || !/^[a-z]{2}(-[A-Z]{2})?$/.test(body.lang)))) {
           return reply(400, { error: 'Invalid speech request' });
         }
         if (!speak) return reply(503, { error: 'Speech unavailable' });
