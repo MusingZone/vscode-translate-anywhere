@@ -538,6 +538,14 @@ def main():
         s["translationEngine"] = "offline"
         post({"type": "state", "state": s})
         wait("document.getElementById('autoAI').disabled")
+        assert page.is_checked("#speechEnabled") and page.is_enabled("#speechEnabled")
+        page.uncheck("#speechEnabled")
+        assert posted() == [{"type": "update", "key": "speech.enabled", "value": False}]
+        s["speechEnabled"] = False
+        post({"type": "state", "state": s})
+        wait("!document.getElementById('speechEnabled').checked")
+        page.check("#speechEnabled")
+        assert posted() == [{"type": "update", "key": "speech.enabled", "value": True}]
         assert not page.is_visible("#onlineSection") and not page.is_visible("#aiSection")
 
         cached_html = html(lang, state("vscode", lang))

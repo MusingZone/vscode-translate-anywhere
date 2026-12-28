@@ -5,7 +5,7 @@ const { timingSafeEqual } = crypto;
 const { ONLINE_PROVIDERS } = require('./online');
 const { AREAS, ERROR_CODES, sanitizeErrorDetail } = require('./feedback');
 
-const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/online/revoke', '/panel', '/handover', '/runtime/meta', '/runtime', '/runtime/status', '/webview']);
+const BRIDGE_ROUTES = new Set(['/status', '/lookup', '/ai', '/speak', '/vocab', '/pointer', '/tip', '/feedback', '/online/authorize', '/online/revoke', '/panel', '/handover', '/runtime/meta', '/runtime', '/runtime/status', '/webview']);
 const ERROR_CODE_SET = new Set(ERROR_CODES);
 const PORT = Number(process.env.TRANSLATE_ANYWHERE_PORT) || 17865;
 const PORTS = Object.freeze([PORT, PORT + 1, PORT + 2]);
@@ -16,7 +16,7 @@ function validToken(supplied, token) {
   const expected = Buffer.from(String(token || ''));
   return expected.length > 0 && actual.length === expected.length && timingSafeEqual(actual, expected);
 }
-function createBridge({ token, dictionary, translate, vocabulary, isEnabled, getStatus = () => ({}), getRuntime = () => '',
+function createBridge({ token, dictionary, translate, speak, vocabulary, isEnabled, getStatus = () => ({}), getRuntime = () => '',
   onTip = () => {}, onRevokeOnline, onAuthorizeOnline, onOpenPanel, onHandover, onFeedback = () => {}, onRuntimeStatus = () => {},
   onWebviewProblem = () => {},
   onError = () => {}, shouldMove = () => undefined, port = PORT, epoch = Date.now(), instance = crypto.randomUUID() }) {
@@ -49,7 +49,7 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
     if (!BRIDGE_ROUTES.has(route) || !['GET', 'POST'].includes(req.method)) return reply(404, { error: 'Unknown route' });
     if (route === '/status') return reply(200, { ...getStatus(), service: 'immersive-translate-vscode', enabled: isEnabled(), epoch, instance, port: actualPort });
     const moved = route !== '/runtime/status' ? shouldMove() : undefined;
-    if ((route === '/ai' || route === '/lookup') && moved?.port) return reply(503, { moved: moved.port, error: 'Bridge ownership moved' });
+    if ((route === '/ai' || route === '/lookup' || route === '/speak') && moved?.port) return reply(503, { moved: moved.port, error: 'Bridge ownership moved' });
     if (route === '/runtime/meta') {
       const runtime = String(getRuntime() || '');
       const status = getStatus();
@@ -139,7 +139,22 @@ function createBridge({ token, dictionary, translate, vocabulary, isEnabled, get
         await onFeedback(payload);
         return reply(200, { queued: true });
       }
-      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1200) return reply(400, { error: 'Select between 1 and 1200 characters' });
+      if (typeof body?.text !== 'string' || !body.text.trim() || body.text.length > 1200) return reply(400, { error: 'Select between 1 and 1200 characters' });
+      if (route === '/speak') {
+        if (req.method !== 'POST' || (body.lang !== undefined &&
+            (typeof body.lang !== 'string' || !/^[a-z]{2}(-[A-Z]{2})?$/.test(body.lang)))) {
+          return reply(400, { error: 'Invalid speech request' });
+        }
+        if (!speak) return reply(503, { error: 'Speech unavailable' });
+        const controller = new AbortController();
+        res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+        try {
+          return reply(200, await speak(body.text, body.lang, controller.signal));
+        } catch {
+          // A native engine's error message can include the text it was asked to read.
+          return reply(503, { error: 'Speech unavailable' });
+        }
+      }
       if (route === '/lookup') return reply(200, await dictionary.lookup(body.text, body.lang === 'de' ? 'de' : 'en'));
       if (route === '/vocab') {
         if (!vocabulary) return reply(404, { error: 'Vocabulary unavailable' });

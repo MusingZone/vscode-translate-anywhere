@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const { Dictionary } = require('../src/dictionary');
 const { createBridge, allowedOrigin } = require('../src/bridge');
+const { createSpeechPlayer } = require('../src/speech');
 const { patchSources, applyPatch, restorePatch, inspectInstallation, pathsFor, withPatchLock, patchConfig, patchedAfter, pruneStaleStates, withoutOurPatch } = require('../src/patcher');
 const ui = require('../src/ui');
 const { Vocabulary, mergeVocabulary } = require('../src/vocabulary');
@@ -1080,6 +1081,75 @@ test('bridge authenticates requests, restricts origins, validates input and neve
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test('speech cancels the previous utterance, caller cancellation and disposal stop only active playback', async () => {
+  const signals = [];
+  const player = createSpeechPlayer(async (text, lang, signal) => {
+    signals.push(signal);
+    if (text === 'short') return;
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  });
+  const first = new AbortController();
+  const second = new AbortController();
+  const a = player.speak('first', 'en', first.signal);
+  const b = player.speak('second', 'en', second.signal);
+  assert.equal(signals[0].aborted, true);
+  assert.deepEqual(await a, { cancelled: true });
+  first.abort();
+  assert.equal(signals[1].aborted, false);
+  second.abort();
+  assert.deepEqual(await b, { cancelled: true });
+  assert.deepEqual(await player.speak('short', 'en', new AbortController().signal), { cancelled: false });
+  const last = player.speak('last', 'en', new AbortController().signal);
+  player.dispose();
+  assert.equal(signals.at(-1).aborted, true);
+  assert.deepEqual(await last, { cancelled: true });
+});
+
+test('speech bridge validates requests, keeps engine errors private and stops on disconnect', { timeout: 5000 }, async () => {
+  const calls = [];
+  const started = Promise.withResolvers();
+  const stopped = Promise.withResolvers();
+  const server = await createBridge({
+    port: 0, token: 'test', isEnabled: () => true,
+    speak: async (text, lang, signal) => {
+      calls.push({ text, lang });
+      if (text === 'private') throw new Error(text);
+      if (text === 'slow') {
+        started.resolve();
+        await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        stopped.resolve();
+      }
+      return { cancelled: signal.aborted };
+    }
+  });
+  try {
+    const send = (text, lang, signal, token = 'test') => fetch('http://127.0.0.1:' + server.address().port + '/speak', {
+      method: 'POST', headers: { Origin: 'vscode-file://vscode-app', 'X-Immersive-Token': token },
+      body: JSON.stringify({ text, lang }), signal
+    });
+    assert.equal((await send('hi', 'en', undefined, 'bad')).status, 401);
+    assert.equal((await send('hi', '-v')).status, 400);
+    assert.equal((await send('x'.repeat(1201), 'en')).status, 400);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await (await send('你好', 'zh-CN')).json(), { cancelled: false });
+    assert.deepEqual(calls, [{ text: '你好', lang: 'zh-CN' }]);
+    assert.deepEqual(await (await send('system default', undefined)).json(), { cancelled: false });
+    assert.deepEqual(calls, [
+      { text: '你好', lang: 'zh-CN' },
+      { text: 'system default', lang: undefined }
+    ]);
+    const failed = await send('private', 'en');
+    assert.equal(failed.status, 503);
+    assert.doesNotMatch(await failed.text(), /private/);
+    const controller = new AbortController();
+    const pending = send('slow', 'en', controller.signal);
+    await started.promise;
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    await stopped.promise;
+  } finally { server.close(); server.closeAllConnections(); }
 });
 
 test('vocabulary toggles case-insensitively, removes, and exports markdown/csv', () => {

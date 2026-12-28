@@ -42,7 +42,8 @@ async function activate(options = {}) {
     ], input: options.input,
     nextResponse: async url => new URL(url).hostname === 'translate.googleapis.com'
       ? new Response(JSON.stringify([[['translated', 'source']]]))
-      : new Response(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'translated' } }))
+      : new Response(JSON.stringify({ responseStatus: 200, responseData: { translatedText: 'translated' } })),
+    intervals: []
   };
   const disposable = () => ({ dispose() {} });
   h.context = {
@@ -151,6 +152,7 @@ async function activate(options = {}) {
   });
   const mocks = {
     vscode,
+    ...(options.speech ? { './speech': { createSpeechPlayer: () => options.speech } } : {}),
     './providers': {
       ...providers,
       translateWithProvider: args => providers.translateWithProvider({ ...args, fetchImpl: h.nextResponse })
@@ -185,7 +187,10 @@ async function activate(options = {}) {
     module: { exports: {} }, __dirname: path.dirname(extensionFile), process,
     // Short waits (bridge handover) run promptly; long background timers never fire.
     setTimeout: (callback, delay) => { if (delay === 0) callback(); else if (delay <= 100) setImmediate(callback); return 1; },
-    setInterval: () => 1, clearTimeout() {}, clearInterval() {},
+    setInterval: (callback, delay) => {
+      h.intervals.push({ callback, delay });
+      return h.intervals.length;
+    }, clearTimeout() {}, clearInterval() {},
     fetch: async (url, init) => {
       if (new URL(url).hostname === 'api.github.com') {
         h.feedbackRequests.push({ url: String(url), init });
@@ -225,6 +230,31 @@ test('sidebar registration keeps its webview context while hidden', async () => 
   try {
     assert.equal(h.webviewRegistration.id, 'translateAnywhere.panel');
     assert.equal(h.webviewRegistration.options.webviewOptions.retainContextWhenHidden, true);
+  } finally { h.dispose(); }
+});
+
+test('speech defaults on and disabling it stops playback and blocks stale popup requests', async () => {
+  const calls = [];
+  const h = await activate({ speech: {
+    speak(text) { calls.push(text); return { cancelled: false }; },
+    stop() { calls.push('stop'); },
+    dispose() { this.stop(); }
+  } });
+  try {
+    const { bridge, panelApi } = h;
+    assert.equal((await panelApi.state()).speechEnabled, true);
+    assert.equal(bridge.getStatus().settings.speechEnabled, true);
+    await bridge.speak('first');
+    await assert.rejects(panelApi.update('speech.enabled', 'false'), /Invalid value/);
+    await panelApi.update('speech.enabled', false);
+    h.changed('speech.enabled');
+    assert.equal((await panelApi.state()).speechEnabled, false);
+    assert.equal(bridge.getStatus().settings.speechEnabled, false);
+    assert.equal((await bridge.speak('blocked')).cancelled, true);
+    await panelApi.update('speech.enabled', true);
+    h.changed('speech.enabled');
+    await bridge.speak('second');
+    assert.deepEqual(calls, ['first', 'stop', 'second']);
   } finally { h.dispose(); }
 });
 
@@ -291,6 +321,17 @@ test('extension routes the selected engine, gates each service, revokes and neve
     await assert.rejects(h.panelApi.update('online.provider', 'invalid'), /Invalid value/);
     await assert.rejects(h.panelApi.update('translation.engine', 'invalid'), /Invalid value/);
     assert.deepEqual(h.errors, []);
+  } finally { h.dispose(); }
+});
+
+test('online translation results carry provider-detected source language through cache hits', async () => {
+  const h = await activate();
+  try {
+    h.nextResponse = async () => new Response(JSON.stringify([[['bonjour', 'bonjour']], null, 'fr']));
+    await h.commands.get('translateAnywhere.authorizeOnline')();
+    assert.equal((await h.bridge.translate('Bonjour')).sourceLanguage, 'fr');
+    assert.equal((await h.bridge.translate('Bonjour')).sourceLanguage, 'fr');
+    assert.equal(h.calls, 1);
   } finally { h.dispose(); }
 });
 
@@ -1302,6 +1343,68 @@ test('the owner always releases the port to a newer package version', async () =
     await flush();
     assert.equal(h.closed, 1);
     assert.equal(h.dictionaryDisposals, 1, 'a former owner releases its dictionary worker before the new owner loads');
+  } finally { h.dispose(); }
+});
+
+test('accepted handover stops speech and blocks new playback on the retiring owner', async () => {
+  const calls = [];
+  const h = await activate({ speech: {
+    speak(text) { calls.push(text); return { cancelled: false }; },
+    stop() { calls.push('stop'); },
+    dispose() { this.stop(); }
+  } });
+  try {
+    await flush();
+    await h.bridge.speak('before');
+    assert.equal(h.bridge.onHandover('99.0.0'), true);
+    assert.deepEqual(calls, ['before', 'stop']);
+    assert.equal((await h.bridge.speak('after')).cancelled, true);
+    assert.deepEqual(calls, ['before', 'stop']);
+    await flush();
+    assert.equal(h.closed, 1);
+  } finally { h.dispose(); }
+});
+
+test('a verified newer owner stops speech and blocks the window that steps down', async () => {
+  const calls = [];
+  let candidate;
+  let token;
+  const h = await activate({
+    speech: {
+      speak(text) { calls.push(text); return { cancelled: false }; },
+      stop() { calls.push('stop'); },
+      dispose() { this.stop(); }
+    },
+    bridgeFetch: async url => {
+      const parsed = new URL(url);
+      const nonce = parsed.searchParams.get('nonce');
+      return new Response(JSON.stringify({
+        service: 'immersive-translate-vscode', ...candidate,
+        proof: realBridge.proofFor(token, nonce, candidate.port, candidate.epoch)
+      }));
+    }
+  });
+  try {
+    await flush();
+    const stateFolder = h.context.globalStorageUri.fsPath;
+    const ownerFile = path.join(stateFolder, 'bridge-owner.json');
+    const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+    token = fs.readFileSync(path.join(stateFolder, 'bridge-token'), 'utf8');
+    candidate = {
+      port: 1, epoch: Number(owner.epoch) + 1,
+      instance: 'newer-owner', at: Date.now()
+    };
+    fs.writeFileSync(ownerFile, JSON.stringify(candidate));
+    await h.bridge.speak('before');
+    const heartbeat = h.intervals.find(interval => interval.delay === 10000);
+    assert.ok(heartbeat);
+    await heartbeat.callback();
+    await flush();
+    assert.deepEqual(calls, ['before', 'stop']);
+    assert.equal((await h.bridge.speak('after')).cancelled, true);
+    assert.equal(h.bridge.shouldMove().port, 1);
+    assert.deepEqual(calls, ['before', 'stop']);
+    assert.equal(h.closed, 1);
   } finally { h.dispose(); }
 });
 

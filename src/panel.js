@@ -20,6 +20,7 @@ const STRINGS = {
     mdOn: 'Markdown files open as a preview.', mdSet: 'Open Markdown as preview', mdUndo: 'Open as text again',
     translation: 'Translation', target: 'Target language', pageMode: 'Whole-page translation shows', translationOnly: 'Translation only',
     bilingual: 'Bilingual (original + translation)', autoAI: 'Automatically translate dictionary misses with the selected engine',
+    speechEnabled: 'Enable read-aloud buttons in the selection popup',
     engine: 'Translation engine', engineAI: 'AI (existing models / API)', engineOnline: 'Online (free, no personal key)', engineOffline: 'Offline dictionary only',
     online: 'Online service', sourceLanguage: 'Source language', detectLanguage: 'Detect automatically',
     aiHordeOnline: 'AI Horde (free community AI)', googleOnline: 'Google Translate (experimental)', mymemoryOnline: 'MyMemory (daily quota)',
@@ -92,6 +93,7 @@ const STRINGS = {
     mdOn: 'Markdown 文件默认以预览方式打开。', mdSet: '默认以预览打开 Markdown', mdUndo: '恢复为源码打开',
     translation: '翻译', target: '目标语言', pageMode: '全文翻译显示方式', translationOnly: '仅译文', bilingual: '原文译文对照',
     autoAI: '词典未命中时自动使用所选引擎翻译',
+    speechEnabled: '启用语音朗读（划词弹窗）',
     engine: '翻译引擎', engineAI: 'AI（已有模型 / API）', engineOnline: '在线翻译（免费、无需个人 Key）', engineOffline: '仅离线词典',
     online: '在线服务', sourceLanguage: '源语言', detectLanguage: '自动检测',
     aiHordeOnline: 'AI Horde（免费社区 AI）', googleOnline: 'Google 翻译（实验性）', mymemoryOnline: 'MyMemory（每日限额）',
@@ -165,6 +167,7 @@ const STRINGS = {
     mdOn: 'Markdown-Dateien öffnen als Vorschau.', mdSet: 'Markdown als Vorschau öffnen', mdUndo: 'Wieder als Text öffnen',
     translation: 'Übersetzung', target: 'Zielsprache', pageMode: 'Seitenübersetzung zeigt', translationOnly: 'Nur Übersetzung',
     bilingual: 'Zweisprachig (Original + Übersetzung)', autoAI: 'Wörterbuchlücken automatisch mit der gewählten Engine übersetzen',
+    speechEnabled: 'Vorleseschaltflächen im Auswahlfenster anzeigen',
     engine: 'Übersetzungsengine', engineAI: 'KI (Modelle / API)', engineOnline: 'Online (kostenlos, ohne Schlüssel)', engineOffline: 'Nur Offline-Wörterbuch',
     online: 'Online-Dienst', sourceLanguage: 'Quellsprache', detectLanguage: 'Automatisch erkennen',
     aiHordeOnline: 'AI Horde (kostenlose KI)', googleOnline: 'Google Translate (experimentell)', mymemoryOnline: 'MyMemory (Tageskontingent)',
@@ -661,6 +664,7 @@ class SettingsPanel {
   <label class="row" for="fullPageMode">${s.pageMode}</label>
   <select id="fullPageMode" data-key="fullPage.mode"><option value="translationOnly">${s.translationOnly}</option><option value="bilingual">${s.bilingual}</option></select>
   <label class="check"><input type="checkbox" id="autoAI" data-key="ai.autoTranslate">${s.autoAI}</label>
+  <label class="check"><input type="checkbox" id="speechEnabled" data-key="speech.enabled">${s.speechEnabled}</label>
 </details>
 <details class="sec" data-sec="ai" id="aiSection" open>
   <summary>${s.ai}</summary>
@@ -885,6 +889,7 @@ function render() {
   fill($('targetLanguage'), s.languages.map(l => [l.code, l.label]), s.targetLanguage);
   $('fullPageMode').value = s.fullPageMode;
   $('autoAI').checked = s.autoAI;
+  $('speechEnabled').checked = s.speechEnabled !== false;
   const engine = s.translationEngine || 'online';
   $('translationEngine').value = engine;
   $('autoAI').disabled = engine === 'offline';

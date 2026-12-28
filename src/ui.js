@@ -64,7 +64,7 @@ function immersiveUI(config, transport, host) {
   const CONTROLS = 'button,[role="button"],[role="tab"],[role="menuitem"],[role="option"],[role="treeitem"]';
   // User settings arrive from the extension through /status (polled), so changes apply without a reload.
   const DEFAULTS = {
-    targetLanguage: 'zh-CN', uiLanguage: 'en', fullPageMode: 'translationOnly', autoAI: true, translationEngine: 'online',
+    targetLanguage: 'zh-CN', uiLanguage: 'en', fullPageMode: 'translationOnly', autoAI: true, speechEnabled: true, translationEngine: 'online',
     surfaces: {}, shortcuts: { paragraph: 'Alt+Z', fullPage: 'Alt+W' }, tip: false
   };
   let settings = config.browser ? { ...DEFAULTS, uiLanguage: navigator.language || 'en' } : DEFAULTS;
@@ -122,6 +122,8 @@ function immersiveUI(config, transport, host) {
   const STRINGS = {
     en: {
       dotTitle: 'Hover to translate', panelLabel: 'Translation', starAdd: 'Add to vocabulary',
+      readOriginal: 'Read original aloud', readTranslation: 'Read translation aloud', stopReading: 'Stop reading',
+      speechUnavailable: 'Cannot read aloud. Check the audio output and install a local voice for this language.',
       starRemove: 'In vocabulary. Click to remove', close: 'Close (Esc)', aiButton: 'AI translate', aiRetry: 'Retranslate',
       aiTitle: 'Translate the selection with your AI model',
       looking: 'Looking up the offline dictionary…', aiRunning: 'Translating with AI…', aiTimeout: 'AI translation timed out',
@@ -150,6 +152,8 @@ function immersiveUI(config, transport, host) {
     },
     zh: {
       dotTitle: '悬停查看翻译', panelLabel: '划词翻译', starAdd: '加入生词本', starRemove: '已收藏，点击移出生词本',
+      readOriginal: '朗读原文', readTranslation: '朗读译文', stopReading: '停止朗读',
+      speechUnavailable: '无法朗读，请检查音频输出，并确认已安装对应语言的本地语音包。',
       close: '关闭（Esc）', aiButton: 'AI 翻译', aiRetry: '重新翻译', aiTitle: '用你配置的 AI 模型翻译划选内容',
       looking: '正在查询离线词典…', aiRunning: '正在调用 AI 模型翻译…', aiTimeout: 'AI 翻译超时',
       dictNotReady: '离线词典仍在加载，完成后会自动显示结果。',
@@ -177,6 +181,8 @@ function immersiveUI(config, transport, host) {
     },
     de: {
       dotTitle: 'Zum Übersetzen darauf zeigen', panelLabel: 'Übersetzung', starAdd: 'Zur Vokabelliste hinzufügen',
+      readOriginal: 'Original vorlesen', readTranslation: 'Übersetzung vorlesen', stopReading: 'Vorlesen stoppen',
+      speechUnavailable: 'Vorlesen nicht möglich. Prüfen Sie die Audioausgabe und installieren Sie eine lokale Stimme für diese Sprache.',
       starRemove: 'In der Vokabelliste. Klicken zum Entfernen', close: 'Schließen (Esc)', aiButton: 'KI-Übersetzung', aiRetry: 'Neu übersetzen',
       aiTitle: 'Die Auswahl mit Ihrem KI-Modell übersetzen',
       looking: 'Offline-Wörterbuch wird durchsucht…', aiRunning: 'Wird mit KI übersetzt…', aiTimeout: 'Zeitüberschreitung der KI-Übersetzung',
@@ -274,6 +280,58 @@ function immersiveUI(config, transport, host) {
     const ratio = words.filter(word => GERMAN_WORDS.has(word)).length / words.length;
     return ratio >= 0.12 || (ratio >= 0.06 && /[äöüß]/i.test(context));
   }
+  function canonicalSpeechLanguage(value) {
+    if (typeof value !== 'string') return undefined;
+    const code = value.trim().replace(/_/g, '-').toLowerCase();
+    if (!code) return undefined;
+    if (code === 'zh' || code === 'zh-hans' || code === 'cmn' || code.startsWith('zh-cn')) return 'zh-CN';
+    if (code === 'zh-hant' || code.startsWith('zh-tw') || code === 'yue') return 'zh-TW';
+    const languages = ['en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'uk',
+      'ar', 'hi', 'vi', 'th', 'id', 'tr', 'pl', 'nl'];
+    return languages.find(language => language.toLowerCase() === code) ||
+      languages.find(language => language.toLowerCase() === code.split('-')[0]);
+  }
+  function inferOriginalSpeechLanguage(text, german) {
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja';
+    if (/\p{Script=Hangul}/u.test(text)) return 'ko';
+    if (/\p{Script=Han}/u.test(text)) return /[體臺灣國語這裡著們後裡與為]/u.test(text) ? 'zh-TW' : 'zh-CN';
+    if (/\p{Script=Arabic}/u.test(text)) return 'ar';
+    if (/\p{Script=Cyrillic}/u.test(text)) return /[іїєґ]/i.test(text) ? 'uk' : 'ru';
+    if (/\p{Script=Devanagari}/u.test(text)) return 'hi';
+    if (/\p{Script=Thai}/u.test(text)) return 'th';
+    if (german) return 'de';
+    const normalized = text.normalize('NFC').toLowerCase();
+    const words = normalized.match(/\p{L}+/gu) || [];
+    const cues = {
+      vi: [[/[ăâđêôơư]/giu, 3], new Set(['xin', 'chào', 'cảm', 'ơn', 'không', 'tiếng', 'bạn', 'việt', 'vui', 'là', 'một'])],
+      tr: [[/[ğış]/giu, 3], new Set(['merhaba', 'teşekkür', 'ediyorum', 'günaydın', 'iyi', 'ben', 'bir', 'için'])],
+      pl: [[/[ąćęłńśźż]/giu, 3], new Set(['dzień', 'dobry', 'cześć', 'dziękuję', 'jestem', 'nie', 'proszę', 'jak'])],
+      pt: [[/[ãõ]/giu, 3], new Set(['olá', 'obrigado', 'obrigada', 'você', 'vocês', 'como', 'está', 'muito', 'não'])],
+      es: [[/[ñ¿¡]/giu, 3], new Set(['hola', 'cómo', 'gracias', 'usted', 'buenos', 'buenas', 'donde', 'dónde', 'estás'])],
+      de: [[/[äöüß]/giu, 3], new Set(['hallo', 'guten', 'danke', 'bitte', 'nicht', 'ich', 'eine', 'einen', 'der', 'die', 'das', 'und', 'ist'])],
+      fr: [[/[œæ]/giu, 3], new Set(['bonjour', 'merci', 'comment', 'allez', 'vous', 'avec', 'pourquoi', 'français', 'salut', 'suis', 'est', 'une', 'des'])],
+      it: [new Set(['ciao', 'grazie', 'come', 'stai', 'buongiorno', 'perché', 'questo', 'questa', 'sono', 'non', 'una'])],
+      nl: [new Set(['hallo', 'dank', 'goedemorgen', 'goedemiddag', 'waar', 'waarom', 'niet', 'een', 'het', 'zijn'])],
+      id: [new Set(['halo', 'terima', 'kasih', 'selamat', 'bagaimana', 'kenapa', 'tidak', 'dengan', 'untuk', 'anda', 'saya'])],
+      en: [new Set(['hello', 'thanks', 'thank', 'please', 'world', 'this', 'that', 'with', 'from', 'your', 'you', 'are'])]
+    };
+    const scores = Object.entries(cues).map(([language, cuesForLanguage]) => [
+      language,
+      cuesForLanguage.reduce((score, cue) => score +
+        (cue instanceof Set ? words.filter(word => cue.has(word)).length * 3
+          : (normalized.match(cue[0]) || []).length * cue[1]), 0)
+    ]).sort((a, b) => b[1] - a[1]);
+    if (scores[0][1] >= 3 && scores[0][1] > (scores[1]?.[1] || 0)) return scores[0][0];
+    // Unclear Latin text is most often English; the system default voice may be Chinese.
+    return /\p{Script=Latin}/u.test(text) ? 'en' : undefined;
+  }
+  function originalSpeechLanguage(text, german, detectedLanguage) {
+    const detected = canonicalSpeechLanguage(detectedLanguage);
+    if (detected) return detected;
+    const source = canonicalSpeechLanguage(settings.onlineSourceLanguage);
+    if (settings.translationEngine === 'online' && settings.onlineProvider !== 'aihorde' && source) return source;
+    return inferOriginalSpeechLanguage(text, german);
+  }
   function applyStatus(data) {
     disabled = !data.enabled;
     settings = { ...DEFAULTS, ...(data.settings || {}) };
@@ -322,7 +380,7 @@ function immersiveUI(config, transport, host) {
       throw error;
     }
   }
-  async function request(route, payload = {}) {
+  async function request(route, payload = {}, signal) {
     if (!runtimeIsActive()) throw new Error('Translate Anywhere browser relay was replaced');
     const replayable = canReplayRequest(route, payload);
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -335,7 +393,7 @@ function immersiveUI(config, transport, host) {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Immersive-Token': config.token },
             body: JSON.stringify(typeof payload === 'string' ? { text: payload } : payload), signal: requestSignal
           });
-        }, { timeoutMs: bridgeRequestTimeoutMs });
+        }, { signal, timeoutMs: route === '/speak' ? 310000 : bridgeRequestTimeoutMs });
         data = await response.json();
       } catch (error) {
         if (isTransportFailure(error) && attempt === 0 && endpoints.length > 1) {
@@ -500,6 +558,11 @@ function immersiveUI(config, transport, host) {
       .imt-icon svg{width:16px!important;height:16px!important;fill:none!important;stroke:currentColor!important;stroke-width:1.8!important;stroke-linecap:round!important;stroke-linejoin:round!important;pointer-events:none!important}
       .imt-star.imt-on{color:#e8a317!important;opacity:1!important}
       .imt-star.imt-on svg{fill:currentColor!important}
+      .imt-reading{display:flex!important;align-items:flex-start!important;gap:6px!important}
+      .imt-reading p{flex:1!important;min-width:0!important}
+      .imt-icon.imt-read-translation{flex:none!important;margin:4px -5px 0 0!important}
+      .imt-icon.imt-speaking{color:var(--vscode-textLink-foreground,#3794ff)!important;opacity:1!important}
+      .imt-icon.imt-speaking svg{fill:currentColor!important}
       .imt-panel p{margin:6px 0 0!important;white-space:pre-wrap!important;overflow-wrap:anywhere!important}
       .imt-result-muted{opacity:.6!important;font-style:italic!important}
       .imt-panel small{opacity:.7!important}
@@ -633,11 +696,17 @@ function immersiveUI(config, transport, host) {
       icon('M12 3.6l2.55 5.17 5.7.83-4.12 4.02.97 5.68L12 16.62l-5.1 2.68.97-5.68L3.75 9.6l5.7-.83z'));
     star.setAttribute('aria-pressed', 'false');
     const close = iconButton('imt-close', '', icon('M6.5 6.5l11 11M17.5 6.5l-11 11'));
-    tools.append(star, close);
+    const speakerIcon = () => icon('M11 4L5.5 9H2.5v6h3l5.5 5z', 'M15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14');
+    const readOriginal = iconButton('imt-read-original', '', speakerIcon());
+    const readTranslation = iconButton('imt-read-translation', '', speakerIcon());
+    tools.append(readOriginal, star, close);
     head.append(heading, tools);
     const phonetic = doc.createElement('small');
     const result = doc.createElement('p');
     result.setAttribute('aria-live', 'polite');
+    const reading = doc.createElement('div');
+    reading.className = 'imt-reading';
+    reading.append(result, readTranslation);
     const consent = doc.createElement('div');
     consent.className = 'imt-consent';
     consent.hidden = true;
@@ -676,7 +745,7 @@ function immersiveUI(config, transport, host) {
     tipDismiss.type = 'button';
     tipActions.append(tipTry, tipDismiss);
     tip.append(tipText, tipActions);
-    panel.append(head, phonetic, result, consent, foot, tip);
+    panel.append(head, phonetic, reading, consent, foot, tip);
     doc.body.append(dot, panel);
     // Labels follow the current UI language, which can change while the page is open.
     function applyLabels() {
@@ -685,6 +754,8 @@ function immersiveUI(config, transport, host) {
       panel.setAttribute('aria-label', t('panelLabel'));
       close.title = t('close');
       close.setAttribute('aria-label', close.title);
+      labelSpeech(readOriginal);
+      labelSpeech(readTranslation);
       ai.textContent = engineText('Button');
       ai.title = engineText('Title');
       ai.hidden = settings.translationEngine === 'offline';
@@ -729,6 +800,69 @@ function immersiveUI(config, transport, host) {
     let aiController;
     let aiStartedFor = -1;
     let haveTranslation = false;
+    let originalLanguage;
+    let originalGerman = false;
+    let playback;
+    function labelSpeech(button) {
+      const playing = playback?.button === button;
+      button.title = t(playing ? 'stopReading' : button === readOriginal ? 'readOriginal' : 'readTranslation');
+      button.setAttribute('aria-label', button.title);
+      button.classList.toggle('imt-speaking', playing);
+      button.replaceChildren(playing ? icon('M6 6h12v12H6z') : speakerIcon());
+    }
+    function stopReading() {
+      if (!playback) return;
+      const { button, controller } = playback;
+      playback = undefined;
+      controller.abort();
+      labelSpeech(button);
+    }
+    function updateSpeechControls() {
+      if (!settings.speechEnabled) stopReading();
+      readOriginal.hidden = !settings.speechEnabled;
+      readTranslation.hidden = !settings.speechEnabled || !haveTranslation;
+    }
+    updateSpeechControls();
+    statusListeners.push(updateSpeechControls);
+    async function readAloud(event) {
+      if (!event.isTrusted || disabled || panel.hidden || !settings.speechEnabled) return;
+      const button = event.currentTarget;
+      const stopping = playback?.button === button;
+      stopReading();
+      if (stopping) return;
+      const original = button === readOriginal;
+      if (!original && !haveTranslation) return;
+      const lang = original ? originalLanguage : settings.targetLanguage;
+      let text = original ? selected : result.textContent;
+      const controller = trackController(new AbortController());
+      playback = { button, controller };
+      labelSpeech(button);
+      try {
+        // Translations can outgrow the bridge's 1200-character selection limit.
+        while (text && !controller.signal.aborted) {
+          let end = Math.min(text.length, 1200);
+          if (text.length > end) {
+            const space = text.lastIndexOf(' ', end);
+            if (space > 600) end = space;
+            if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+          }
+          const chunk = text.slice(0, end).trim();
+          text = text.slice(end).trimStart();
+          if (chunk && (await request('/speak', { text: chunk, lang }, controller.signal)).cancelled) break;
+        }
+      } catch {
+        if (!controller.signal.aborted) toast(t('speechUnavailable'), 5000);
+      } finally {
+        activeControllers.delete(controller);
+        if (playback?.controller === controller) {
+          playback = undefined;
+          labelSpeech(button);
+        }
+      }
+    }
+    listen(readOriginal, 'click', readAloud);
+    listen(readTranslation, 'click', readAloud);
+    listen(win, 'pagehide', stopReading);
     let currentErrorReport;
     const setResult = (text, muted = false) => {
       result.textContent = text;
@@ -759,11 +893,13 @@ function immersiveUI(config, transport, host) {
       }), { userInitiated: !fullPage });
     };
     const hide = () => {
+      stopReading();
       revision++;
       clearTimeout(multiClickDotTimer);
       multiClickDotTimer = 0;
       selected = '';
       haveTranslation = false;
+      updateSpeechControls();
       consent.hidden = true;
       stopLookupRefresh();
       clearErrorReport();
@@ -916,7 +1052,8 @@ function immersiveUI(config, transport, host) {
           .catch(() => {});
       }
       // Prefetch only the local dictionaries, never the AI model: English → Chinese (ECDICT) and German → Chinese (HanDeDict).
-      const german = looksGerman(selected, selection);
+      const german = originalGerman = looksGerman(selected, selection);
+      originalLanguage = originalSpeechLanguage(selected, german);
       const key = (german ? 'de:' : 'en:') + selected.toLowerCase();
       const dictionary = /^zh/i.test(settings.targetLanguage) && selected.length <= 64;
       lookupRequest = !dictionary ? () => Promise.resolve({ found: false })
@@ -1007,6 +1144,7 @@ function immersiveUI(config, transport, host) {
       stopLookupRefresh();
       setResult(data.translation.replace(/\\n/g, '\n'));
       haveTranslation = true;
+      updateSpeechControls();
       phonetic.textContent = data.phonetic ? `/${data.phonetic}/` : '';
       source.textContent = data.source;
       placePanel();
@@ -1184,7 +1322,9 @@ function immersiveUI(config, transport, host) {
       if (!text || ai.disabled || settings.translationEngine === 'offline') return;
       aiStartedFor = id;
       stopLookupRefresh();
+      if (playback?.button === readTranslation) stopReading();
       haveTranslation = false;
+      updateSpeechControls();
       clearErrorReport();
       ai.disabled = true;
       setResult(engineText('Running'));
@@ -1200,7 +1340,9 @@ function immersiveUI(config, transport, host) {
         });
         if (revision !== id) return;
         setResult(data.translation);
+        originalLanguage = originalSpeechLanguage(selected, originalGerman, data.sourceLanguage);
         haveTranslation = true;
+        updateSpeechControls();
         clearErrorReport();
         source.textContent = data.source;
         placePanel();

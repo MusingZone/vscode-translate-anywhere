@@ -14,6 +14,18 @@ const ONLINE_PROVIDERS = {
 };
 const ONLINE_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'uk',
   'ar', 'hi', 'vi', 'th', 'id', 'tr', 'pl', 'nl'];
+function normalizeLanguageCode(value) {
+  const input = typeof value === 'object' && value
+    ? value.language || value.code || value.lang
+    : value;
+  if (typeof input !== 'string') return undefined;
+  const code = input.trim().replace(/_/g, '-').toLowerCase();
+  if (!code) return undefined;
+  if (code === 'zh' || code === 'zh-hans' || code === 'cmn' || code.startsWith('zh-cn')) return 'zh-CN';
+  if (code === 'zh-hant' || code.startsWith('zh-tw') || code === 'yue') return 'zh-TW';
+  return ONLINE_LANGUAGES.find(language => language.toLowerCase() === code) ||
+    ONLINE_LANGUAGES.find(language => language.toLowerCase() === code.split('-')[0]);
+}
 // Instruction-tuned families that translate well; uncensored, role-play and debug fine-tunes do not.
 const AI_HORDE_MODEL_FAMILIES = /(?:qwen|gemma|glm|deepseek|mistral)/i;
 const AI_HORDE_MODEL_EXCLUDES = /(?:uncensored|abliterat|heretic|roleplay|nsfw|(?:^|[-_/])rp(?:[-_/]|$)|debug)/i;
@@ -218,9 +230,10 @@ async function translateSegment({
 }) {
   const preset = ONLINE_PROVIDERS[provider];
   if (provider === 'aihorde') {
-    return translateWithAIHorde({
+    const translation = await translateWithAIHorde({
       text, targetLanguage, modelId, models, mode, signal, fetchImpl
     });
+    return { translation };
   }
   const url = new URL(preset.url);
   if (provider === 'google') {
@@ -270,7 +283,12 @@ async function translateSegment({
   if (typeof translation !== 'string' || !translation.trim() || translation.length > 6000) {
     throw new Error(`${preset.label}: empty or invalid translation.`);
   }
-  return translation.trim();
+  const detected = provider === 'google' ? data[2]
+    : data?.responseData?.detectedLanguage ?? data?.detectedLanguage;
+  return {
+    translation: translation.trim(),
+    detectedLanguage: source === 'auto' ? normalizeLanguageCode(detected) : normalizeLanguageCode(source)
+  };
 }
 
 // Google's refusals behind shared proxies are usually brief and tied to one egress node, so a rate-limited
@@ -343,7 +361,7 @@ class OnlineTranslator {
 
   async translate({
     provider, text, source = 'auto', target, targetLanguage = target, modelId = '', email = '', mode = 'selection',
-    signal, onDelta
+    signal, onDelta, onDetectedLanguage
   }) {
     if (!Object.hasOwn(ONLINE_PROVIDERS, provider)) throw new Error('Unknown online translation provider.');
     if (!ONLINE_LANGUAGES.includes(target) || !(source === 'auto' || ONLINE_LANGUAGES.includes(source))) {
@@ -354,7 +372,11 @@ class OnlineTranslator {
     // AI Horde detects the source language itself.
     if (provider === 'aihorde') source = 'auto';
     const key = JSON.stringify([provider, source, target, text, ...provider === 'aihorde' ? [modelId, mode] : []]);
-    if (this.cache.has(key)) return this.cache.get(key);
+    if (this.cache.has(key)) {
+      const result = this.cache.get(key);
+      onDetectedLanguage?.(result.detectedLanguage);
+      return result.translation;
+    }
     const totalTimeout = provider === 'aihorde' ? Math.max(this.timeoutMs, 60000) : this.timeoutMs;
     const timeout = AbortSignal.timeout(totalTimeout);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -364,12 +386,14 @@ class OnlineTranslator {
       acquired = true;
       combined.throwIfAborted();
       let translation = '';
+      let detectedLanguage = source !== 'auto' ? normalizeLanguageCode(source) : undefined;
       if (provider === 'aihorde') {
         // One request keeps paragraph context; the model keeps the line breaks.
         const models = modelId ? [] : (await this.listAIHordeModels({ signal: combined })).slice(0, 5).map(model => model.id);
-        translation = await translateWithRetry({
+        const result = await translateWithRetry({
           provider, text, targetLanguage, mode, modelId, models, signal: combined, fetchImpl: this.fetchImpl
         }, this.retryDelays, this.retryBudgetMs);
+        translation = result.translation;
         combined.throwIfAborted();
         onDelta?.(translation);
         combined.throwIfAborted();
@@ -377,9 +401,13 @@ class OnlineTranslator {
         const segments = splitSegments(text, provider === 'mymemory' ? 500 : 1000);
         for (const segment of segments) {
           combined.throwIfAborted();
-          const part = segment.whitespace ?? (source === target ? segment.text : await translateWithRetry({
-            provider, text: segment.text, source, target, email, signal: combined, fetchImpl: this.fetchImpl
-          }, this.retryDelays, this.retryBudgetMs));
+          const result = segment.whitespace !== undefined ? { translation: segment.whitespace }
+            : source === target ? { translation: segment.text, detectedLanguage: source }
+              : await translateWithRetry({
+                provider, text: segment.text, source, target, email, signal: combined, fetchImpl: this.fetchImpl
+              }, this.retryDelays, this.retryBudgetMs);
+          const part = result.translation;
+          detectedLanguage ||= result.detectedLanguage;
           combined.throwIfAborted();
           translation += part;
           if (translation.length > 6000) throw new Error('Online translation exceeded 6000 characters.');
@@ -388,7 +416,8 @@ class OnlineTranslator {
         }
       }
       if (this.cache.size >= 300) this.cache.delete(this.cache.keys().next().value);
-      this.cache.set(key, translation);
+      this.cache.set(key, { translation, detectedLanguage });
+      onDetectedLanguage?.(detectedLanguage);
       return translation;
     } catch (error) {
       if (signal?.aborted) throw signal.reason;

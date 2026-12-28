@@ -2,6 +2,11 @@
 
 All notable changes to this extension are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Read the original text or translation aloud from the selection popup using local voices. The buttons are visible by default. Turn off `translateAnywhere.speech.enabled` in the sidebar or VS Code settings to stop playback and hide both buttons.
+
 ## [1.2.2] - 2026-12-27
 
 ### Fixed
