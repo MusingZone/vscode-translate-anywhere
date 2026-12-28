@@ -4,8 +4,11 @@ All notable changes to this extension are documented here. The format follows [K
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-28
+
 ### Added
-- Read the original text or translation aloud from the selection popup using local voices. The buttons are visible by default. Turn off `translateAnywhere.speech.enabled` in the sidebar or VS Code settings to stop playback and hide both buttons.
+- Read the original text or translation aloud from the selection popup using local voices. The buttons are visible by default. Turn off `translateAnywhere.speech.enabled` in the sidebar or VS Code settings to stop playback and hide both buttons. Thanks to @dnffabs for PR #5.
+- The original text is read in its detected language. The language comes from the translation engine when it reports one (Google, MyMemory), with a local script and keyword check as the fallback, so Latin-script text is not read by a system voice for another language. Playback stops when the popup hands over or the runtime steps down. These follow-up changes were made on the same PR.
 
 ## [1.2.2] - 2026-12-27
 
